@@ -6,6 +6,7 @@ import { env } from "./config/env";
 import { prisma } from "./config/prisma";
 import { errorHandler } from "./middleware/errorHandler";
 import { authRouter } from "./modules/auth/auth.routes";
+import { appraisalsRouter } from "./modules/appraisals/appraisals.routes";
 import { asyncHandler } from "./utils/asyncHandler";
 
 export const app = express();
@@ -29,6 +30,7 @@ app.get(
 );
 
 app.use("/api/auth", authRouter);
+app.use("/api/appraisals", appraisalsRouter);
 
 app.use((_req, res) => {
   res.status(404).json({ success: false, message: "Route not found" });

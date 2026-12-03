@@ -673,6 +673,78 @@ model AppraisalReview {
   submittedDate String?
 }
 
+enum AppraisalCycleStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  CLOSED
+}
+
+enum AppraisalWorkflowStatus {
+  NOT_STARTED
+  SELF_ASSESSMENT_PENDING
+  MANAGER_REVIEW_PENDING
+  HIGHER_REVIEW_PENDING
+  HR_REVIEW_PENDING
+  MANAGEMENT_REVIEW_PENDING
+  RETURNED
+  APPROVED
+  PUBLISHED
+}
+
+model AppraisalCycle {
+  id                         String               @id @default(cuid())
+  name                       String
+  description                String
+  assessmentStartDate        String
+  assessmentEndDate          String
+  selfAssessmentOpenDate     String
+  selfAssessmentCloseDate    String
+  managerReviewDeadline      String
+  hrReviewDeadline           String
+  managementApprovalDeadline String
+  eligibleDepartmentIds      String[]             @default([])
+  eligibleBranchIds          String[]             @default([])
+  status                     AppraisalCycleStatus @default(DRAFT)
+  createdAt                  DateTime             @default(now())
+  updatedAt                  DateTime             @updatedAt
+  records                    EmployeeAppraisalRecord[]
+  kraAssignments             EmployeeKraAssignment[]
+}
+
+model EmployeeKraAssignment {
+  id         String         @id @default(cuid())
+  employeeId String
+  cycleId    String
+  cycle      AppraisalCycle @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  items      Json           @default("[]")
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+
+  @@unique([employeeId, cycleId])
+}
+
+model EmployeeAppraisalRecord {
+  id               String                  @id @default(cuid())
+  cycleId          String
+  cycle            AppraisalCycle          @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  employeeId       String
+  employeeName     String
+  departmentId     String
+  designationTitle String
+  status           AppraisalWorkflowStatus @default(NOT_STARTED)
+  workflowSteps    Json                    @default("[]")
+  assessments      Json                    @default("[]")
+  hrEvaluation     Json?
+  finalDecision    Json?
+  publishedAt      String?
+  auditLogs        Json                    @default("[]")
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+
+  @@unique([cycleId, employeeId])
+}
+
 // ----------------------------------------------------
 // DYNAMIC ONBOARDING & SYSTEM
 // ----------------------------------------------------
