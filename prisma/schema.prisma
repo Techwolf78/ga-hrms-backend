@@ -1,0 +1,734 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ----------------------------------------------------
+// ENUMS
+// ----------------------------------------------------
+enum UserRole {
+  SUPER_ADMIN
+  HR_ADMIN
+  MANAGER
+  EMPLOYEE
+}
+
+enum EmploymentStatus {
+  ACTIVE
+  PROBATION
+  NOTICE_PERIOD
+  RESIGNED
+  TERMINATED
+}
+
+enum EmploymentType {
+  FULL_TIME
+  CONTRACT
+  INTERN
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+}
+
+enum WorkMode {
+  ON_SITE
+  HYBRID
+  REMOTE
+}
+
+enum OnboardingStatus {
+  INVITED
+  IN_PROGRESS
+  SUBMITTED
+  VERIFIED
+}
+
+enum AttendanceStatus {
+  PRESENT
+  LATE
+  HALF_DAY
+  ABSENT
+  LEAVE
+  HOLIDAY
+  WEEK_OFF
+}
+
+enum PunchType {
+  IN
+  OUT
+}
+
+enum PunchSource {
+  WEB
+  BIOMETRIC_DEVICE
+  MOBILE_GPS
+}
+
+enum RequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum MissingPunchType {
+  IN
+  OUT
+  BOTH
+}
+
+enum HalfDaySession {
+  MORNING
+  AFTERNOON
+}
+
+enum PayrollStatus {
+  DRAFT
+  PROCESSED
+  LOCKED
+}
+
+enum PaymentMode {
+  BANK_TRANSFER
+  CHEQUE
+}
+
+enum DocumentCategory {
+  IDENTITY
+  ACADEMIC
+  EXPERIENCE
+  PAYROLL
+  COMPANY_POLICY
+  OTHER
+}
+
+enum JobStatus {
+  OPEN
+  DRAFT
+  ON_HOLD
+  CLOSED
+}
+
+enum JobType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  REMOTE
+  HYBRID
+}
+
+enum CandidateStage {
+  SOURCED
+  SCREENING
+  INTERVIEW
+  OFFER
+  HIRED
+  REJECTED
+}
+
+enum AssetCategory {
+  LAPTOP
+  MONITOR
+  MOBILE
+  ACCESSORY
+  LICENSE
+}
+
+enum AssetStatus {
+  ALLOCATED
+  AVAILABLE
+  MAINTENANCE
+  RETIRED
+}
+
+enum AssetCondition {
+  EXCELLENT
+  GOOD
+  FAIR
+  NEEDS_REPAIR
+}
+
+enum GoalPriority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum GoalStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  BEHIND
+  COMPLETED
+}
+
+enum AppraisalStatus {
+  PENDING_SELF
+  PENDING_MANAGER
+  COMPLETED
+}
+
+enum OnboardingSubmissionStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  SUBMITTED
+  CHANGES_REQUESTED
+  RESUBMITTED
+  APPROVED
+  REJECTED
+}
+
+// ----------------------------------------------------
+// AUTH & USERS
+// ----------------------------------------------------
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  name         String
+  role         UserRole  @default(EMPLOYEE)
+  avatar       String?
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  employeeId String?    @unique
+  employee   Employee?  @relation(fields: [employeeId], references: [id])
+  auditLogs  AuditLog[]
+}
+
+// ----------------------------------------------------
+// ORGANIZATION & SETTINGS
+// ----------------------------------------------------
+model Company {
+  id           String   @id @default(cuid())
+  name         String
+  tagline      String?
+  cin          String?
+  gstin        String?
+  pan          String?
+  logo         String?
+  website      String?
+  phone        String?
+  email        String?
+  headquarters String?
+  updatedAt    DateTime @updatedAt
+}
+
+model CompanySettings {
+  id                 String  @id @default("company")
+  companyName        String
+  legalEntityName    String
+  cin                String?
+  gstin              String?
+  pan                String?
+  address            String?
+  contactEmail       String?
+  contactPhone       String?
+  website            String?
+  workingDaysPerWeek Int     @default(5)
+  dailyStandardHours Float   @default(9)
+  gracePeriodMinutes Int     @default(15)
+  payrollCycleDay    Int     @default(1)
+  epfEnabled         Boolean @default(true)
+  esicEnabled        Boolean @default(true)
+  ptEnabled          Boolean @default(true)
+  theme              String  @default("system")
+  compactMode        Boolean @default(false)
+}
+
+model Branch {
+  id        String     @id @default(cuid())
+  name      String
+  code      String     @unique
+  city      String
+  state     String
+  address   String
+  employees Employee[]
+  holidays  Holiday[]
+}
+
+model Department {
+  id             String            @id @default(cuid())
+  name           String
+  code           String            @unique
+  headEmployeeId String?
+  budget         Float             @default(0)
+  openPositions  Int               @default(0)
+  description    String?
+  designations   Designation[]
+  employees      Employee[]
+  jobs           JobPosting[]
+  goals          PerformanceGoal[]
+}
+
+model Designation {
+  id           String     @id @default(cuid())
+  title        String
+  code         String     @unique
+  departmentId String
+  department   Department @relation(fields: [departmentId], references: [id])
+  level        String
+  minCtc       Float
+  maxCtc       Float
+  employees    Employee[]
+}
+
+// ----------------------------------------------------
+// EMPLOYEES & DOCUMENTS
+// ----------------------------------------------------
+model Employee {
+  id                       String           @id @default(cuid())
+  employeeCode             String           @unique
+  firstName                String
+  middleName               String?
+  lastName                 String
+  email                    String           @unique
+  personalEmail            String?
+  phone                    String
+  alternatePhone           String?
+  gender                   Gender
+  dob                      String
+  avatar                   String?
+  bloodGroup               String?
+  maritalStatus            String?
+  nationality              String?
+
+  // Addresses & Emergency
+  presentAddress           String?
+  permanentAddress         String?
+  presentCity              String?
+  permanentCity            String?
+  presentState             String?
+  permanentState           String?
+  presentPincode           String?
+  permanentPincode         String?
+  emergencyContactName     String?
+  emergencyContactRelation String?
+  emergencyContactPhone    String?
+
+  // Employment
+  departmentId             String
+  department               Department       @relation(fields: [departmentId], references: [id])
+  designationId            String
+  designation              Designation      @relation(fields: [designationId], references: [id])
+  branchId                 String
+  branch                   Branch           @relation(fields: [branchId], references: [id])
+  managerId                String?
+  manager                  Employee?        @relation("EmployeeManager", fields: [managerId], references: [id])
+  subordinates             Employee[]       @relation("EmployeeManager")
+  secondaryManagerId       String?
+  buddyId                  String?
+  joiningDate              String
+  employmentType           EmploymentType
+  status                   EmploymentStatus @default(ACTIVE)
+  workMode                 WorkMode?
+  probationMonths          Int?
+  noticePeriodDays         Int?
+  shiftId                  String
+  shift                    Shift            @relation(fields: [shiftId], references: [id])
+
+  // Statutory & Banking
+  pan                      String?
+  aadhaar                  String?
+  uan                      String?
+  esicNumber               String?
+  bankName                 String?
+  accountNumber            String?
+  ifscCode                 String?
+  accountHolderName        String?
+  nomineeName              String?
+  nomineeRelationship      String?
+
+  // Compensation summary
+  monthlyCtc                Float             @default(0)
+  annualCtc                 Float             @default(0)
+  performanceBonusAmount    Float?
+  performanceBonusFrequency String?
+
+  // Extended JSON profile sections (onboarding wizard)
+  familyDetails         Json?
+  educationDetails      Json?
+  workExperienceDetails Json?
+  socialDetails         Json?
+  firstReference        Json?
+  secondReference       Json?
+  policiesAccepted      Boolean           @default(false)
+  offerLetterAccepted   Boolean           @default(false)
+  onboardingCompleted   Boolean           @default(false)
+  onboardingStatus      OnboardingStatus?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user               User?
+  attendanceRecords  AttendanceRecord[]
+  regularizations    AttendanceRegularization[]
+  leaveBalances      LeaveBalance[]
+  leaveRequests      LeaveRequest[]
+  salaryStructure    SalaryStructure?
+  payrollRecords     PayrollRecord[]
+  payslips           Payslip[]
+  documents          EmployeeDocument[]
+  assets             CompanyAsset[]
+  goals              PerformanceGoal[]
+  appraisals         AppraisalReview[]  @relation("AppraisalEmployee")
+  reviewedAppraisals AppraisalReview[]  @relation("AppraisalReviewer")
+  dossiers           CandidateDossier[]
+}
+
+model EmployeeDocument {
+  id         String           @id @default(cuid())
+  employeeId String
+  employee   Employee         @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  title      String
+  category   DocumentCategory
+  fileSize   String
+  fileType   String
+  r2Key      String?
+  uploadDate DateTime         @default(now())
+}
+
+// ----------------------------------------------------
+// ATTENDANCE & SHIFTS
+// ----------------------------------------------------
+model Shift {
+  id                    String             @id @default(cuid())
+  name                  String
+  code                  String             @unique
+  startTime             String
+  endTime               String
+  graceMinutes          Int                @default(15)
+  halfDayThresholdHours Float              @default(4.5)
+  workDays              String[]
+  employees             Employee[]
+  attendanceRecords     AttendanceRecord[]
+}
+
+model AttendanceRecord {
+  id               String           @id @default(cuid())
+  employeeId       String
+  employee         Employee         @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  date             String
+  shiftId          String
+  shift            Shift            @relation(fields: [shiftId], references: [id])
+  firstIn          String?
+  lastOut          String?
+  workingHours     Float            @default(0)
+  lateMinutes      Int              @default(0)
+  status           AttendanceStatus
+  regularizationId String?
+  punches          PunchLog[]
+
+  @@unique([employeeId, date])
+}
+
+model PunchLog {
+  id                 String           @id @default(cuid())
+  attendanceRecordId String
+  attendanceRecord   AttendanceRecord @relation(fields: [attendanceRecordId], references: [id], onDelete: Cascade)
+  time               String
+  type               PunchType
+  source             PunchSource      @default(WEB)
+  location           String?
+}
+
+model AttendanceRegularization {
+  id               String           @id @default(cuid())
+  employeeId       String
+  employee         Employee         @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  date             String
+  missingPunchType MissingPunchType
+  requestedTime    String
+  reason           String
+  status           RequestStatus    @default(PENDING)
+  approvedBy       String?
+  appliedDate      String
+  comments         String?
+}
+
+// ----------------------------------------------------
+// LEAVES & HOLIDAYS
+// ----------------------------------------------------
+model LeaveType {
+  id              String         @id @default(cuid())
+  code            String         @unique
+  name            String
+  annualQuota     Float
+  monthlyAccrual  Float
+  carryForwardMax Float
+  isEncashable    Boolean        @default(false)
+  isPaid          Boolean        @default(true)
+  color           String
+  description     String?
+  balances        LeaveBalance[]
+  requests        LeaveRequest[]
+}
+
+model LeaveBalance {
+  id          String    @id @default(cuid())
+  employeeId  String
+  employee    Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  leaveTypeId String
+  leaveType   LeaveType @relation(fields: [leaveTypeId], references: [id], onDelete: Cascade)
+  allocated   Float
+  used        Float     @default(0)
+  pending     Float     @default(0)
+  available   Float
+
+  @@unique([employeeId, leaveTypeId])
+}
+
+model LeaveRequest {
+  id              String          @id @default(cuid())
+  employeeId      String
+  employee        Employee        @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  leaveTypeId     String
+  leaveType       LeaveType       @relation(fields: [leaveTypeId], references: [id])
+  fromDate        String
+  toDate          String
+  days            Float
+  isHalfDay       Boolean         @default(false)
+  halfDaySession  HalfDaySession?
+  reason          String
+  status          RequestStatus   @default(PENDING)
+  appliedDate     String
+  reviewedBy      String?
+  reviewedAt      String?
+  rejectionReason String?
+}
+
+model Holiday {
+  id         String   @id @default(cuid())
+  name       String
+  date       String
+  day        String
+  isOptional Boolean  @default(false)
+  branches   Branch[]
+}
+
+// ----------------------------------------------------
+// PAYROLL
+// ----------------------------------------------------
+model SalaryStructure {
+  id               String   @id @default(cuid())
+  employeeId       String   @unique
+  employee         Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  monthlyCtc       Float
+  annualCtc        Float
+  basic            Float
+  hra              Float
+  specialAllowance Float
+  conveyance       Float
+  medicalAllowance Float
+  bonus            Float
+  pfEmployee       Float
+  esicEmployee     Float
+  professionalTax  Float
+  tdsMonthly       Float
+  otherDeductions  Float    @default(0)
+}
+
+model PayrollRecord {
+  id                 String        @id @default(cuid())
+  month              String
+  monthName          String
+  employeeId         String
+  employee           Employee      @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  workingDaysInMonth Int
+  presentDays        Float
+  paidLeaveDays      Float
+  lopDays            Float
+  grossSalary        Float
+  totalDeductions    Float
+  netSalary          Float
+  pfDeduction        Float
+  esicDeduction      Float
+  ptDeduction        Float
+  tdsDeduction       Float
+  lopDeduction       Float
+  status             PayrollStatus @default(DRAFT)
+  processedDate      String?
+  paymentMode        PaymentMode   @default(BANK_TRANSFER)
+  transactionRef     String?
+  payslip            Payslip?
+
+  @@unique([employeeId, month])
+}
+
+model Payslip {
+  id              String        @id @default(cuid())
+  payrollRecordId String        @unique
+  payrollRecord   PayrollRecord @relation(fields: [payrollRecordId], references: [id], onDelete: Cascade)
+  employeeId      String
+  employee        Employee      @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  month           String
+  year            Int
+  issueDate       String
+}
+
+// ----------------------------------------------------
+// RECRUITMENT (ATS)
+// ----------------------------------------------------
+model JobPosting {
+  id            String      @id @default(cuid())
+  title         String
+  departmentId  String
+  department    Department  @relation(fields: [departmentId], references: [id])
+  location      String
+  type          JobType
+  experience    String
+  salaryRange   String
+  openingsCount Int
+  status        JobStatus   @default(OPEN)
+  postedDate    String
+  closingDate   String?
+  description   String
+  requirements  String[]
+  candidates    Candidate[]
+}
+
+model Candidate {
+  id                 String         @id @default(cuid())
+  jobId              String
+  job                JobPosting     @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  fullName           String
+  email              String
+  phone              String
+  currentCompany     String?
+  currentDesignation String?
+  experienceYears    Float
+  expectedCtc        Float
+  stage              CandidateStage @default(SOURCED)
+  rating             Int            @default(0)
+  appliedDate        String
+  resumeR2Key        String?
+  notes              String?
+}
+
+// ----------------------------------------------------
+// ASSETS & PERFORMANCE
+// ----------------------------------------------------
+model CompanyAsset {
+  id                   String         @id @default(cuid())
+  assetTag             String         @unique
+  name                 String
+  category             AssetCategory
+  model                String
+  serialNumber         String         @unique
+  purchaseDate         String
+  warrantyExpiry       String
+  purchaseCost         Float
+  status               AssetStatus    @default(AVAILABLE)
+  condition            AssetCondition @default(GOOD)
+  assignedToEmployeeId String?
+  assignedToEmployee   Employee?      @relation(fields: [assignedToEmployeeId], references: [id])
+  assignedDate         String?
+  notes                String?
+}
+
+model PerformanceGoal {
+  id              String       @id @default(cuid())
+  title           String
+  quarter         String
+  departmentId    String
+  department      Department   @relation(fields: [departmentId], references: [id])
+  ownerEmployeeId String
+  ownerEmployee   Employee     @relation(fields: [ownerEmployeeId], references: [id])
+  priority        GoalPriority @default(MEDIUM)
+  status          GoalStatus   @default(NOT_STARTED)
+  progressPercent Float        @default(0)
+  dueDate         String
+  keyResults      KeyResult[]
+}
+
+model KeyResult {
+  id      String          @id @default(cuid())
+  goalId  String
+  goal    PerformanceGoal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  title   String
+  target  Float
+  current Float           @default(0)
+  unit    String
+}
+
+model AppraisalReview {
+  id            String          @id @default(cuid())
+  cycle         String
+  employeeId    String
+  employee      Employee        @relation("AppraisalEmployee", fields: [employeeId], references: [id], onDelete: Cascade)
+  reviewerId    String
+  reviewer      Employee        @relation("AppraisalReviewer", fields: [reviewerId], references: [id])
+  selfRating    Float           @default(0)
+  managerRating Float           @default(0)
+  status        AppraisalStatus @default(PENDING_SELF)
+  feedback      String?
+  submittedDate String?
+}
+
+// ----------------------------------------------------
+// DYNAMIC ONBOARDING & SYSTEM
+// ----------------------------------------------------
+model OnboardingConfig {
+  id          String             @id @default(cuid())
+  tenantId    String
+  title       String
+  version     Int
+  isPublished Boolean            @default(false)
+  publishedAt String?
+  sections    Json
+  dossiers    CandidateDossier[]
+}
+
+model CandidateDossier {
+  id                String                     @id @default(cuid())
+  employeeId        String
+  employee          Employee                   @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  configId          String
+  config            OnboardingConfig           @relation(fields: [configId], references: [id])
+  configVersion     Int
+  status            OnboardingSubmissionStatus @default(NOT_STARTED)
+  currentSectionId  String?
+  formData          Json
+  uploadedDocuments Json
+  reviewNotes       String?
+  lastSavedAt       DateTime                   @updatedAt
+  submittedAt       DateTime?
+  reviewedAt        DateTime?
+  reviewedBy        String?
+  approvedAt        DateTime?
+}
+
+model NotificationItem {
+  id        String   @id @default(cuid())
+  userId    String?
+  title     String
+  message   String
+  type      String
+  timestamp DateTime @default(now())
+  isRead    Boolean  @default(false)
+  link      String?
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  timestamp DateTime @default(now())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  userName  String
+  userRole  UserRole
+  action    String
+  module    String
+  recordId  String?
+  details   String
+  ipAddress String
+  status    String
+}
+
