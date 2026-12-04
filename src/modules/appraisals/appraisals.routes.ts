@@ -146,6 +146,7 @@ appraisalsRouter.post(
       status,
       workflowSteps,
       assessments,
+      selfAssessmentDraft,
       hrEvaluation,
       finalDecision,
       publishedAt,
@@ -198,6 +199,7 @@ appraisalsRouter.patch(
       status,
       workflowSteps,
       assessments,
+      selfAssessmentDraft,
       hrEvaluation,
       finalDecision,
       publishedAt,
@@ -215,6 +217,13 @@ appraisalsRouter.patch(
         ...(status !== undefined ? { status: status as AppraisalWorkflowStatus } : {}),
         ...(workflowSteps !== undefined ? { workflowSteps: workflowSteps as Prisma.InputJsonValue } : {}),
         ...(assessments !== undefined ? { assessments: assessments as Prisma.InputJsonValue } : {}),
+        ...(selfAssessmentDraft !== undefined
+          ? {
+              selfAssessmentDraft: selfAssessmentDraft
+                ? (selfAssessmentDraft as Prisma.InputJsonValue)
+                : Prisma.JsonNull,
+            }
+          : {}),
         ...(hrEvaluation !== undefined
           ? { hrEvaluation: hrEvaluation ? (hrEvaluation as Prisma.InputJsonValue) : Prisma.JsonNull }
           : {}),

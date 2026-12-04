@@ -735,6 +735,7 @@ model EmployeeAppraisalRecord {
   status           AppraisalWorkflowStatus @default(NOT_STARTED)
   workflowSteps    Json                    @default("[]")
   assessments      Json                    @default("[]")
+  selfAssessmentDraft Json?
   hrEvaluation     Json?
   finalDecision    Json?
   publishedAt      String?
