@@ -6,7 +6,15 @@ import { env } from "./config/env";
 import { prisma } from "./config/prisma";
 import { errorHandler } from "./middleware/errorHandler";
 import { authRouter } from "./modules/auth/auth.routes";
+import { organizationRouter } from "./modules/organization/organization.routes";
+import { employeesRouter } from "./modules/employees/employees.routes";
+import { onboardingRouter } from "./modules/onboarding/onboarding.routes";
+import { attendanceRouter } from "./modules/attendance/attendance.routes";
+import { leavesRouter } from "./modules/leaves/leaves.routes";
+import { payrollRouter } from "./modules/payroll/payroll.routes";
 import { appraisalsRouter } from "./modules/appraisals/appraisals.routes";
+import { reportsRouter } from "./modules/reports/reports.routes";
+import { systemRouter } from "./modules/system/system.routes";
 import { asyncHandler } from "./utils/asyncHandler";
 
 export const app = express();
@@ -30,7 +38,15 @@ app.get(
 );
 
 app.use("/api/auth", authRouter);
+app.use("/api/organization", organizationRouter);
+app.use("/api/employees", employeesRouter);
+app.use("/api/onboarding", onboardingRouter);
+app.use("/api/attendance", attendanceRouter);
+app.use("/api/leaves", leavesRouter);
+app.use("/api/payroll", payrollRouter);
 app.use("/api/appraisals", appraisalsRouter);
+app.use("/api/reports", reportsRouter);
+app.use("/api/system", systemRouter);
 
 app.use((_req, res) => {
   res.status(404).json({ success: false, message: "Route not found" });

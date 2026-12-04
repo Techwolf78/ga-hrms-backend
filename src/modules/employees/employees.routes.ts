@@ -1,0 +1,513 @@
+import { Router, Request, Response } from "express";
+import { DocumentCategory, EmploymentStatus, Prisma } from "@prisma/client";
+import { prisma } from "../../config/prisma";
+import { hasPermission } from "../../config/permissions";
+import { authenticate, requirePermission } from "../../middleware/auth";
+import { validate } from "../../middleware/validate";
+import { ApiError } from "../../utils/apiError";
+import { asyncHandler } from "../../utils/asyncHandler";
+import { recordAuditLog } from "../../utils/audit";
+import { hashPassword } from "../../utils/password";
+import {
+  createDocumentSchema,
+  createEmployeeSchema,
+  updateEmployeeSchema,
+  updateEmployeeStatusSchema,
+} from "./employees.schema";
+
+export const employeesRouter = Router();
+employeesRouter.use(authenticate);
+
+function canViewSensitive(req: Request, targetEmployeeId: string): boolean {
+  if (!req.user) return false;
+  if (hasPermission(req.user.role, "employees:write")) return true;
+  return req.user.employeeId === targetEmployeeId;
+}
+
+function sanitizeEmployeeForViewer<T extends Record<string, any>>(emp: T, includeSensitive: boolean): T {
+  if (includeSensitive) return emp;
+  return {
+    ...emp,
+    pan: emp.pan ? "••••••" + emp.pan.slice(-4) : null,
+    aadhaar: emp.aadhaar ? "•••• •••• " + emp.aadhaar.slice(-4) : null,
+    uan: emp.uan ? "••••••••" + emp.uan.slice(-4) : null,
+    esicNumber: null,
+    bankName: null,
+    accountNumber: null,
+    ifscCode: null,
+    accountHolderName: null,
+    monthlyCtc: 0,
+    annualCtc: 0,
+    performanceBonusAmount: null,
+  };
+}
+
+function computeSalaryBreakdown(monthlyCtc: number) {
+  const basic = Math.round(monthlyCtc * 0.5);
+  const hra = Math.round(basic * 0.4);
+  const conveyance = Math.min(1600, Math.round(monthlyCtc * 0.05));
+  const medicalAllowance = Math.min(1250, Math.round(monthlyCtc * 0.04));
+  const specialAllowance = Math.max(0, monthlyCtc - (basic + hra + conveyance + medicalAllowance));
+  const pfEmployee = Math.min(1800, Math.round(basic * 0.12));
+  const esicEmployee = monthlyCtc <= 21000 ? Math.round(monthlyCtc * 0.0075) : 0;
+  const professionalTax = monthlyCtc > 10000 ? 200 : 0;
+  const tdsMonthly = monthlyCtc > 75000 ? Math.round((monthlyCtc - 75000) * 0.1) : 0;
+  return {
+    basic,
+    hra,
+    specialAllowance,
+    conveyance,
+    medicalAllowance,
+    bonus: 0,
+    pfEmployee,
+    esicEmployee,
+    professionalTax,
+    tdsMonthly,
+    otherDeductions: 0,
+  };
+}
+
+async function generateNextEmployeeCode(): Promise<string> {
+  const existing = await prisma.employee.findMany({
+    select: { employeeCode: true },
+  });
+  let maxNum = 1000;
+  for (const row of existing) {
+    const match = /^EMP-(\d+)$/i.exec(row.employeeCode);
+    if (match) {
+      const n = Number(match[1]);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  return `EMP-${maxNum + 1}`;
+}
+
+async function validateManagerNoCycle(employeeId: string, newManagerId: string): Promise<void> {
+  if (employeeId === newManagerId) {
+    throw new ApiError(400, "An employee cannot report to themselves.");
+  }
+  const visited = new Set<string>([employeeId]);
+  let cursor: string | null = newManagerId;
+
+  while (cursor) {
+    if (visited.has(cursor)) {
+      throw new ApiError(400, "Circular reporting hierarchy detected: this manager assignment creates a loop.");
+    }
+    visited.add(cursor);
+    const mgr: { id: string; managerId: string | null } | null = await prisma.employee.findUnique({
+      where: { id: cursor },
+      select: { id: true, managerId: true },
+    });
+    if (!mgr) {
+      throw new ApiError(400, `Reporting manager "${cursor}" does not exist.`);
+    }
+    cursor = mgr.managerId;
+  }
+}
+
+// List employees with filtering and privacy protection
+employeesRouter.get(
+  "/",
+  requirePermission("employees:read"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const { departmentId, branchId, status, search } = req.query as Record<string, string | undefined>;
+    const employees = await prisma.employee.findMany({
+      where: {
+        ...(departmentId ? { departmentId } : {}),
+        ...(branchId ? { branchId } : {}),
+        ...(status ? { status: status as EmploymentStatus } : {}),
+        ...(search
+          ? {
+              OR: [
+                { firstName: { contains: search, mode: "insensitive" } },
+                { lastName: { contains: search, mode: "insensitive" } },
+                { employeeCode: { contains: search, mode: "insensitive" } },
+                { email: { contains: search, mode: "insensitive" } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: { createdAt: "desc" },
+    });
+
+    const sanitized = employees.map((emp) =>
+      sanitizeEmployeeForViewer(emp, canViewSensitive(req, emp.id))
+    );
+
+    res.json({ success: true, data: sanitized });
+  })
+);
+
+// Get single employee profile
+employeesRouter.get(
+  "/:id",
+  requirePermission("employees:read"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const emp = await prisma.employee.findFirst({
+      where: { OR: [{ id }, { employeeCode: id }] },
+      include: {
+        department: true,
+        designation: true,
+        branch: true,
+        shift: true,
+        manager: { select: { id: true, employeeCode: true, firstName: true, lastName: true, email: true } },
+        subordinates: { select: { id: true, employeeCode: true, firstName: true, lastName: true, designationId: true } },
+        documents: { orderBy: { uploadDate: "desc" } },
+      },
+    });
+
+    if (!emp) {
+      throw new ApiError(404, "Employee not found");
+    }
+
+    res.json({
+      success: true,
+      data: sanitizeEmployeeForViewer(emp, canViewSensitive(req, emp.id)),
+    });
+  })
+);
+
+// Get upward & downward reporting hierarchy for an employee
+employeesRouter.get(
+  "/:id/hierarchy",
+  requirePermission("employees:read"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const target = await prisma.employee.findUnique({
+      where: { id },
+      include: {
+        subordinates: {
+          select: { id: true, employeeCode: true, firstName: true, lastName: true, designationId: true, status: true },
+        },
+      },
+    });
+    if (!target) {
+      throw new ApiError(404, "Employee not found");
+    }
+
+    const chain: Array<{ id: string; employeeCode: string; firstName: string; lastName: string }> = [];
+    const visited = new Set<string>([target.id]);
+    let cursor = target.managerId;
+
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      const mgr = await prisma.employee.findUnique({
+        where: { id: cursor },
+        select: { id: true, employeeCode: true, firstName: true, lastName: true, managerId: true },
+      });
+      if (!mgr) break;
+      chain.push({ id: mgr.id, employeeCode: mgr.employeeCode, firstName: mgr.firstName, lastName: mgr.lastName });
+      cursor = mgr.managerId;
+    }
+
+    res.json({
+      success: true,
+      data: {
+        employeeId: target.id,
+        reportingChain: chain,
+        directReports: target.subordinates,
+      },
+    });
+  })
+);
+
+// Create employee + automatically provision linked User login + SalaryStructure
+employeesRouter.post(
+  "/",
+  requirePermission("employees:write"),
+  validate({ body: createEmployeeSchema }),
+  asyncHandler(async (req: Request, res: Response) => {
+    const payload = req.body;
+    const workEmail = payload.email.toLowerCase().trim();
+
+    const [existingEmp, existingUser] = await Promise.all([
+      prisma.employee.findUnique({ where: { email: workEmail } }),
+      prisma.user.findUnique({ where: { email: workEmail } }),
+    ]);
+
+    if (existingEmp || existingUser) {
+      throw new ApiError(409, `An account with work email "${workEmail}" already exists.`);
+    }
+
+    if (payload.managerId) {
+      const mgr = await prisma.employee.findUnique({ where: { id: payload.managerId } });
+      if (!mgr) {
+        throw new ApiError(400, `Reporting manager "${payload.managerId}" not found.`);
+      }
+    }
+
+    let shiftId = payload.shiftId;
+    if (!shiftId) {
+      const defaultShift = await prisma.shift.findFirst();
+      if (!defaultShift) {
+        throw new ApiError(400, "No shift configured in database. Create a shift first.");
+      }
+      shiftId = defaultShift.id;
+    }
+
+    const employeeCode = payload.employeeCode?.trim() || (await generateNextEmployeeCode());
+    const tempPassword = payload.temporaryPassword || "Password@123";
+    const passwordHash = await hashPassword(tempPassword);
+
+    const created = await prisma.$transaction(async (tx) => {
+      const emp = await tx.employee.create({
+        data: {
+          id: employeeCode,
+          employeeCode,
+          firstName: payload.firstName,
+          middleName: payload.middleName ?? null,
+          lastName: payload.lastName,
+          email: workEmail,
+          personalEmail: payload.personalEmail || null,
+          phone: payload.phone,
+          alternatePhone: payload.alternatePhone ?? null,
+          gender: payload.gender,
+          dob: payload.dob,
+          avatar: payload.avatar ?? null,
+          departmentId: payload.departmentId,
+          designationId: payload.designationId,
+          branchId: payload.branchId,
+          managerId: payload.managerId || null,
+          secondaryManagerId: payload.secondaryManagerId || null,
+          buddyId: payload.buddyId || null,
+          joiningDate: payload.joiningDate,
+          employmentType: payload.employmentType,
+          status: payload.status,
+          workMode: payload.workMode ?? "ON_SITE",
+          probationMonths: payload.probationMonths ?? 6,
+          noticePeriodDays: payload.noticePeriodDays ?? 60,
+          shiftId,
+          monthlyCtc: payload.monthlyCtc,
+          annualCtc: payload.annualCtc || payload.monthlyCtc * 12,
+          onboardingStatus: payload.onboardingStatus ?? "INVITED",
+        },
+      });
+
+      await tx.user.create({
+        data: {
+          email: workEmail,
+          passwordHash,
+          name: `${emp.firstName} ${emp.lastName}`.trim(),
+          role: payload.userRole ?? "EMPLOYEE",
+          avatar: emp.avatar,
+          employeeId: emp.id,
+        },
+      });
+
+      if (emp.monthlyCtc > 0) {
+        const breakdown = computeSalaryBreakdown(emp.monthlyCtc);
+        await tx.salaryStructure.create({
+          data: {
+            employeeId: emp.id,
+            monthlyCtc: emp.monthlyCtc,
+            annualCtc: emp.annualCtc,
+            ...breakdown,
+          },
+        });
+      }
+
+      const leaveTypes = await tx.leaveType.findMany();
+      if (leaveTypes.length > 0) {
+        await tx.leaveBalance.createMany({
+          data: leaveTypes.map((lt) => ({
+            employeeId: emp.id,
+            leaveTypeId: lt.id,
+            allocated: lt.annualQuota,
+            used: 0,
+            pending: 0,
+            available: lt.annualQuota,
+          })),
+        });
+      }
+
+      return emp;
+    });
+
+    await recordAuditLog({
+      req,
+      action: "Employee Created & Login Provisioned",
+      module: "Employees",
+      recordId: created.id,
+      details: `Created ${created.firstName} ${created.lastName} (${created.employeeCode}) with linked login ${created.email}`,
+    });
+
+    res.status(201).json({
+      success: true,
+      data: {
+        employee: created,
+        loginProvisioned: true,
+      },
+    });
+  })
+);
+
+// Update employee (with reporting hierarchy cycle check & self-service field guard)
+employeesRouter.patch(
+  "/:id",
+  validate({ body: updateEmployeeSchema }),
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const isHrOrAdmin = req.user ? hasPermission(req.user.role, "employees:write") : false;
+    const isSelf = req.user?.employeeId === id;
+
+    if (!isHrOrAdmin && !isSelf) {
+      throw new ApiError(403, "Insufficient permissions to update this employee.");
+    }
+
+    const existing = await prisma.employee.findUnique({ where: { id } });
+    if (!existing) {
+      throw new ApiError(404, "Employee not found");
+    }
+
+    const data: Prisma.EmployeeUpdateInput = isHrOrAdmin
+      ? { ...req.body }
+      : {
+          ...(req.body.phone !== undefined ? { phone: req.body.phone } : {}),
+          ...(req.body.alternatePhone !== undefined ? { alternatePhone: req.body.alternatePhone } : {}),
+          ...(req.body.personalEmail !== undefined ? { personalEmail: req.body.personalEmail } : {}),
+        };
+
+    if (isHrOrAdmin && req.body.managerId !== undefined && req.body.managerId !== null) {
+      await validateManagerNoCycle(id, req.body.managerId);
+    }
+
+    const updated = await prisma.employee.update({
+      where: { id },
+      data,
+    });
+
+    if (isHrOrAdmin && typeof req.body.monthlyCtc === "number" && req.body.monthlyCtc > 0) {
+      const breakdown = computeSalaryBreakdown(req.body.monthlyCtc);
+      await prisma.salaryStructure.upsert({
+        where: { employeeId: id },
+        update: {
+          monthlyCtc: req.body.monthlyCtc,
+          annualCtc: req.body.annualCtc ?? req.body.monthlyCtc * 12,
+          ...breakdown,
+        },
+        create: {
+          employeeId: id,
+          monthlyCtc: req.body.monthlyCtc,
+          annualCtc: req.body.annualCtc ?? req.body.monthlyCtc * 12,
+          ...breakdown,
+        },
+      });
+    }
+
+    await recordAuditLog({
+      req,
+      action: "Employee Profile Updated",
+      module: "Employees",
+      recordId: id,
+      details: `Updated employee profile ${updated.employeeCode}`,
+    });
+
+    res.json({ success: true, data: updated });
+  })
+);
+
+// Lifecycle status transitions (Confirmation, Notice Period, Resigned, Terminated)
+employeesRouter.patch(
+  "/:id/status",
+  requirePermission("employees:write"),
+  validate({ body: updateEmployeeStatusSchema }),
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const { status, reason } = req.body as { status: EmploymentStatus; reason?: string };
+
+    const updated = await prisma.employee.update({
+      where: { id },
+      data: { status },
+    });
+
+    if (status === "RESIGNED" || status === "TERMINATED") {
+      await prisma.user.updateMany({
+        where: { employeeId: id },
+        data: { isActive: false },
+      });
+    } else if (status === "ACTIVE" || status === "PROBATION") {
+      await prisma.user.updateMany({
+        where: { employeeId: id },
+        data: { isActive: true },
+      });
+    }
+
+    await recordAuditLog({
+      req,
+      action: `Lifecycle Status Changed to ${status}`,
+      module: "Employees",
+      recordId: id,
+      details: reason ? `${updated.employeeCode} -> ${status}: ${reason}` : `${updated.employeeCode} -> ${status}`,
+    });
+
+    res.json({ success: true, data: updated });
+  })
+);
+
+// Safe employee delete (blocks if employee manages direct reports)
+employeesRouter.delete(
+  "/:id",
+  requirePermission("employees:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const reportsCount = await prisma.employee.count({ where: { managerId: id } });
+    if (reportsCount > 0) {
+      throw new ApiError(
+        409,
+        `Cannot delete employee while ${reportsCount} direct report(s) still report to them. Reassign their manager first.`
+      );
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.user.deleteMany({ where: { employeeId: id } });
+      await tx.employee.delete({ where: { id } });
+    });
+
+    await recordAuditLog({
+      req,
+      action: "Employee Deleted",
+      module: "Employees",
+      recordId: id,
+      details: `Deleted employee record ${id}`,
+    });
+
+    res.json({ success: true, data: { deleted: true } });
+  })
+);
+
+// Employee documents metadata
+employeesRouter.post(
+  "/:id/documents",
+  validate({ body: createDocumentSchema }),
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const isHrOrAdmin = req.user ? hasPermission(req.user.role, "employees:write") : false;
+    if (!isHrOrAdmin && req.user?.employeeId !== id) {
+      throw new ApiError(403, "Insufficient permissions");
+    }
+
+    const doc = await prisma.employeeDocument.create({
+      data: {
+        employeeId: id,
+        title: req.body.title,
+        category: req.body.category as DocumentCategory,
+        fileSize: req.body.fileSize,
+        fileType: req.body.fileType,
+        r2Key: req.body.r2Key ?? null,
+      },
+    });
+
+    res.status(201).json({ success: true, data: doc });
+  })
+);
+
+employeesRouter.delete(
+  "/:id/documents/:docId",
+  requirePermission("employees:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const docId = String(req.params.docId);
+    await prisma.employeeDocument.delete({ where: { id: docId } });
+    res.json({ success: true, data: { deleted: true } });
+  })
+);

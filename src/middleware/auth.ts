@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from "express";
 import { UserRole } from "@prisma/client";
+import { hasPermission, Permission } from "../config/permissions";
 import { ApiError } from "../utils/apiError";
 import { JwtPayload, verifyToken } from "../utils/jwt";
 
@@ -33,6 +34,18 @@ export function requireRole(...roles: UserRole[]) {
     }
     if (!roles.includes(req.user.role)) {
       throw new ApiError(403, "Insufficient permissions");
+    }
+    next();
+  };
+}
+
+export function requirePermission(permission: Permission) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    if (!req.user) {
+      throw new ApiError(401, "Authentication required");
+    }
+    if (!hasPermission(req.user.role, permission)) {
+      throw new ApiError(403, `Missing required permission: ${permission}`);
     }
     next();
   };

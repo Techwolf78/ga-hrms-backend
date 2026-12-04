@@ -733,10 +733,11 @@ model EmployeeAppraisalRecord {
   departmentId     String
   designationTitle String
   status           AppraisalWorkflowStatus @default(NOT_STARTED)
-  workflowSteps    Json                    @default("[]")
-  assessments      Json                    @default("[]")
+  workflowSteps       Json                    @default("[]")
+  assessments         Json                    @default("[]")
   selfAssessmentDraft Json?
-  hrEvaluation     Json?
+  meetingDetails      Json?
+  hrEvaluation        Json?
   finalDecision    Json?
   publishedAt      String?
   auditLogs        Json                    @default("[]")
