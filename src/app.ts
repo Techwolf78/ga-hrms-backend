@@ -10,6 +10,7 @@ import { organizationRouter } from "./modules/organization/organization.routes";
 import { employeesRouter } from "./modules/employees/employees.routes";
 import { onboardingRouter } from "./modules/onboarding/onboarding.routes";
 import { attendanceRouter } from "./modules/attendance/attendance.routes";
+import { biometricRouter } from "./modules/attendance/biometric.routes";
 import { leavesRouter } from "./modules/leaves/leaves.routes";
 import { payrollRouter } from "./modules/payroll/payroll.routes";
 import { appraisalsRouter } from "./modules/appraisals/appraisals.routes";
@@ -47,6 +48,7 @@ app.use("/api/payroll", payrollRouter);
 app.use("/api/appraisals", appraisalsRouter);
 app.use("/api/reports", reportsRouter);
 app.use("/api/system", systemRouter);
+app.use("/rest_api", biometricRouter);
 
 app.use((_req, res) => {
   res.status(404).json({ success: false, message: "Route not found" });

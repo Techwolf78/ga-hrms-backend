@@ -9,204 +9,301 @@ import {
   EmploymentType,
   Gender,
   WorkMode,
-  OnboardingStatus,
-  AttendanceStatus,
-  PunchType,
-  PunchSource,
-  RequestStatus,
-  MissingPunchType,
-  HalfDaySession,
-  PayrollStatus,
-  PaymentMode,
-  JobStatus,
-  JobType,
-  CandidateStage,
-  AssetCategory,
-  AssetStatus,
-  AssetCondition,
-  GoalPriority,
-  GoalStatus,
-  AppraisalStatus,
-  OnboardingSubmissionStatus,
 } from "@prisma/client";
 
 const prisma = new PrismaClient();
 
-interface SeedBundle {
-  company: any;
-  settings: any;
-  branches: any[];
-  departments: any[];
-  designations: any[];
-  shifts: any[];
-  leaveTypes: any[];
-  holidays: any[];
-  employees: any[];
-  salaryStructures: any[];
-  attendance: any[];
-  regularizations: any[];
-  leaveRequests: any[];
-  payrollRecords: any[];
-  payslips: any[];
-  jobs: any[];
-  candidates: any[];
-  assets: any[];
-  goals: any[];
-  appraisals: any[];
-  onboardingConfig: any;
-  onboardingDossiers: any[];
+interface RawEmployeeRow {
+  employeeCode: string;
+  fullName: string;
+  officialEmail: string;
+  department: string;
+  designation: string;
+  branch: string;
+  accountStatus: string;
+  noticePeriod: string;
+  phone: string;
+  reportingManager: string;
+  reportingManagerEmail: string;
+  presentAddress: string;
+  permanentAddress: string;
+  fatherName: string;
+  motherName: string;
+  gender: string;
+  doj: string;
+  dob: string;
+  location: string;
+  maritalStatus: string;
+  spouseName: string;
+  emergencyContact: string;
+  personalEmail: string;
+  qualification: string;
+  aadhaar: string;
+  pan: string;
+  accountHolderName: string;
+  bankName: string;
+  accountNumber: string;
+  ifscCode: string;
+  nominee: string;
+  esicNo: string;
+  uanNo: string;
+  bloodGroup: string;
+  dateOfLeaving: string;
+  appVersion: string;
+  appPlatform: string;
 }
 
-const DEMO_USERS: Array<{
-  email: string;
-  name: string;
-  role: UserRole;
-  employeeId: string;
-  avatar?: string;
-}> = [
-  {
-    email: "ajay.pawar@ga-hrms.io",
-    name: "Ajay Pawar",
-    role: UserRole.SUPER_ADMIN,
-    employeeId: "EMP-1001",
-  },
-  {
-    email: "priya.sharma@ga-hrms.io",
-    name: "Priya Sharma",
-    role: UserRole.HR_ADMIN,
-    employeeId: "EMP-1002",
-  },
-  {
-    email: "rajesh.kulkarni@ga-hrms.io",
-    name: "Rajesh Kulkarni",
-    role: UserRole.MANAGER,
-    employeeId: "EMP-1003",
-  },
-  {
-    email: "ananya.iyer@ga-hrms.io",
-    name: "Ananya Iyer",
-    role: UserRole.EMPLOYEE,
-    employeeId: "EMP-1004",
-  },
-  {
-    email: "ramesh.patil@ga-hrms.io",
-    name: "Ramesh Patil",
-    role: UserRole.EMPLOYEE,
-    employeeId: "EMP-1033",
-  },
-];
+const SUPER_ADMIN_CODES = new Set(["SuperAdmin", "GA01", "GA02", "GA03"]);
+const HR_ADMIN_CODES = new Set(["GA137"]);
+const MANAGER_CODES = new Set(["GA06", "GA26", "GA62", "GA85"]);
+
+function clean(val: string | undefined): string {
+  return (val ?? "").trim();
+}
+
+function cleanNullable(val: string | undefined): string | null {
+  const s = clean(val);
+  if (!s || s === "-" || s.toUpperCase() === "NA" || s.toLowerCase() === "na") {
+    return null;
+  }
+  return s;
+}
+
+function slugify(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/&/g, "and")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function splitName(fullName: string): {
+  firstName: string;
+  middleName: string | null;
+  lastName: string;
+} {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return { firstName: "Employee", middleName: null, lastName: "" };
+  if (parts.length === 1) return { firstName: parts[0], middleName: null, lastName: "" };
+  if (parts.length === 2) return { firstName: parts[0], middleName: null, lastName: parts[1] };
+  return {
+    firstName: parts[0],
+    middleName: parts.slice(1, -1).join(" "),
+    lastName: parts[parts.length - 1],
+  };
+}
+
+function parseGender(raw: string): Gender {
+  const g = clean(raw).toLowerCase();
+  if (g === "male" || g === "m") return Gender.MALE;
+  if (g === "female" || g === "f") return Gender.FEMALE;
+  return Gender.OTHER;
+}
+
+function parseNoticePeriodDays(raw: string): number | null {
+  const match = clean(raw).match(/\d+/);
+  return match ? Number(match[0]) : null;
+}
+
+function parseAddressParts(address: string | null): {
+  city: string | null;
+  state: string | null;
+  pincode: string | null;
+} {
+  if (!address) return { city: null, state: null, pincode: null };
+  const parts = address
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const pincodeMatch = address.match(/\b\d{6}\b/);
+  const pincode = pincodeMatch ? pincodeMatch[0] : null;
+  const state = parts.length >= 2 ? parts[parts.length - 2] : null;
+  const city = parts.length >= 3 ? parts[parts.length - 3] : null;
+  return { city, state, pincode };
+}
+
+function resolveUserRole(employeeCode: string): UserRole {
+  if (SUPER_ADMIN_CODES.has(employeeCode)) return UserRole.SUPER_ADMIN;
+  if (HR_ADMIN_CODES.has(employeeCode)) return UserRole.HR_ADMIN;
+  if (MANAGER_CODES.has(employeeCode)) return UserRole.MANAGER;
+  return UserRole.EMPLOYEE;
+}
+
+function parseTsvRows(filePath: string): RawEmployeeRow[] {
+  const raw = fs.readFileSync(filePath, "utf8");
+  const lines = raw.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  if (lines.length < 2) {
+    throw new Error("real-employees.tsv has no employee rows");
+  }
+
+  return lines.slice(1).map((line) => {
+    const c = line.split("\t");
+    return {
+      employeeCode: clean(c[0]),
+      fullName: clean(c[1]),
+      officialEmail: clean(c[2]).toLowerCase(),
+      department: clean(c[3]),
+      designation: clean(c[4]),
+      branch: clean(c[5]),
+      accountStatus: clean(c[6]),
+      noticePeriod: clean(c[7]),
+      phone: clean(c[8]),
+      reportingManager: clean(c[9]),
+      reportingManagerEmail: clean(c[10]).toLowerCase(),
+      presentAddress: clean(c[11]),
+      permanentAddress: clean(c[12]),
+      fatherName: clean(c[13]),
+      motherName: clean(c[14]),
+      gender: clean(c[15]),
+      doj: clean(c[16]),
+      dob: clean(c[17]),
+      location: clean(c[18]),
+      maritalStatus: clean(c[19]),
+      spouseName: clean(c[20]),
+      emergencyContact: clean(c[21]),
+      personalEmail: clean(c[22]).toLowerCase(),
+      qualification: clean(c[23]),
+      aadhaar: clean(c[24]),
+      pan: clean(c[25]),
+      accountHolderName: clean(c[26]),
+      bankName: clean(c[27]),
+      accountNumber: clean(c[28]),
+      ifscCode: clean(c[29]),
+      nominee: clean(c[30]),
+      esicNo: clean(c[31]),
+      uanNo: clean(c[32]),
+      bloodGroup: clean(c[33]),
+      dateOfLeaving: clean(c[34]),
+      appVersion: clean(c[35]),
+      appPlatform: clean(c[36]),
+    };
+  });
+}
+
+async function purgeDummyData() {
+  await prisma.auditLog.deleteMany();
+  await prisma.notificationItem.deleteMany();
+  await prisma.punchLog.deleteMany();
+  await prisma.attendanceRecord.deleteMany();
+  await prisma.attendanceRegularization.deleteMany();
+  await prisma.leaveRequest.deleteMany();
+  await prisma.leaveBalance.deleteMany();
+  await prisma.payslip.deleteMany();
+  await prisma.payrollRecord.deleteMany();
+  await prisma.salaryStructure.deleteMany();
+  await prisma.appraisalReview.deleteMany();
+  await prisma.keyResult.deleteMany();
+  await prisma.performanceGoal.deleteMany();
+  await prisma.companyAsset.deleteMany();
+  await prisma.candidateDossier.deleteMany();
+  await prisma.employeeDocument.deleteMany();
+  await prisma.user.deleteMany();
+  await prisma.employee.deleteMany();
+  await prisma.candidate.deleteMany();
+  await prisma.jobPosting.deleteMany();
+  await prisma.designation.deleteMany();
+  await prisma.department.deleteMany();
+  await prisma.holiday.deleteMany();
+  await prisma.branch.deleteMany();
+}
 
 async function main() {
-  const raw = fs.readFileSync(path.join(__dirname, "seed-data.json"), "utf8");
-  const data = JSON.parse(raw) as SeedBundle;
+  const rows = parseTsvRows(path.join(__dirname, "real-employees.tsv"));
+  const seedBundlePath = path.join(__dirname, "seed-data.json");
+  const seedBundle = fs.existsSync(seedBundlePath)
+    ? JSON.parse(fs.readFileSync(seedBundlePath, "utf8"))
+    : null;
 
-  console.log("Seeding GA-HRMS PostgreSQL database...");
+  console.log(`Purging dummy data and seeding ${rows.length} Gryphon Academy employees...`);
+
+  await purgeDummyData();
 
   // 1. Company & Settings
   await prisma.company.upsert({
-    where: { id: data.company.id },
+    where: { id: "comp-ga-01" },
     update: {
-      name: data.company.name,
-      tagline: data.company.tagline,
-      cin: data.company.cin,
-      gstin: data.company.gstin,
-      pan: data.company.pan,
-      logo: data.company.logo,
-      website: data.company.website,
-      phone: data.company.phone,
-      email: data.company.email,
-      headquarters: data.company.headquarters,
+      name: "Gryphon Academy Private Limited",
+      tagline: "Campus to Corporate Training & Placement",
+      cin: "U72900PN2022PTC215689",
+      gstin: "27AABCG1234F1Z8",
+      pan: "AABCG1234F",
+      logo: "/brand/gryphon360-emblem-silver.png",
+      website: "https://gryphonacademy.co.in",
+      phone: "089836 14509",
+      email: "hrmsadmin@gryphonacademy.co.in",
+      headquarters: "9th Floor, Olympia Business House (Achalare), Mumbai Bangalore Highway, Baner, Pune 411045",
     },
     create: {
-      id: data.company.id,
-      name: data.company.name,
-      tagline: data.company.tagline,
-      cin: data.company.cin,
-      gstin: data.company.gstin,
-      pan: data.company.pan,
-      logo: data.company.logo,
-      website: data.company.website,
-      phone: data.company.phone,
-      email: data.company.email,
-      headquarters: data.company.headquarters,
+      id: "comp-ga-01",
+      name: "Gryphon Academy Private Limited",
+      tagline: "Campus to Corporate Training & Placement",
+      cin: "U72900PN2022PTC215689",
+      gstin: "27AABCG1234F1Z8",
+      pan: "AABCG1234F",
+      logo: "/brand/gryphon360-emblem-silver.png",
+      website: "https://gryphonacademy.co.in",
+      phone: "089836 14509",
+      email: "hrmsadmin@gryphonacademy.co.in",
+      headquarters: "9th Floor, Olympia Business House (Achalare), Mumbai Bangalore Highway, Baner, Pune 411045",
     },
   });
 
   await prisma.companySettings.upsert({
     where: { id: "company" },
-    update: data.settings,
-    create: { id: "company", ...data.settings },
+    update: {
+      companyName: "Gryphon Academy Private Limited",
+      legalEntityName: "Gryphon Academy Private Limited",
+      contactEmail: "hrmsadmin@gryphonacademy.co.in",
+    },
+    create: {
+      id: "company",
+      companyName: "Gryphon Academy Private Limited",
+      legalEntityName: "Gryphon Academy Private Limited",
+      cin: "U72900PN2022PTC215689",
+      gstin: "27AABCG1234F1Z8",
+      pan: "AABCG1234F",
+      address: "9th Floor, Olympia Business House (Achalare), Mumbai Bangalore Highway, Baner, Pune 411045",
+      contactEmail: "hrmsadmin@gryphonacademy.co.in",
+      contactPhone: "089836 14509",
+      website: "https://gryphonacademy.co.in",
+      workingDaysPerWeek: 5,
+      dailyStandardHours: 9,
+      gracePeriodMinutes: 15,
+      payrollCycleDay: 30,
+      epfEnabled: true,
+      esicEnabled: true,
+      ptEnabled: true,
+      theme: "light",
+      compactMode: false,
+    },
   });
 
-  // 2. Organization structure
-  for (const b of data.branches) {
-    await prisma.branch.upsert({
-      where: { id: b.id },
-      update: { name: b.name, code: b.code, city: b.city, state: b.state, address: b.address },
-      create: { id: b.id, name: b.name, code: b.code, city: b.city, state: b.state, address: b.address },
-    });
-  }
+  // 2. Branch (Head Office)
+  const headOffice = await prisma.branch.create({
+    data: {
+      id: "branch-hq",
+      name: "Head Office",
+      code: "HQ",
+      city: "Pune",
+      state: "Maharashtra",
+      address: "9th Floor, Olympia Business House (Achalare), Baner, Pune 411045",
+    },
+  });
 
-  const departmentsToSeed = [...data.departments];
-  if (!departmentsToSeed.some((d) => d.id === "dept-sales")) {
-    departmentsToSeed.push({
-      id: "dept-sales",
-      name: "Sales & Strategic Growth",
-      code: "SALES",
-      headEmployeeId: null,
-      budget: 20000000,
-      openPositions: 1,
-      description: "Enterprise sales, strategic partnerships, and revenue growth.",
-    });
-  }
-
-  for (const d of departmentsToSeed) {
-    await prisma.department.upsert({
-      where: { id: d.id },
-      update: {
-        name: d.name,
-        code: d.code,
-        headEmployeeId: d.headEmployeeId ?? null,
-        budget: d.budget ?? 0,
-        openPositions: d.openPositions ?? 0,
-        description: d.description ?? null,
-      },
-      create: {
-        id: d.id,
-        name: d.name,
-        code: d.code,
-        headEmployeeId: d.headEmployeeId ?? null,
-        budget: d.budget ?? 0,
-        openPositions: d.openPositions ?? 0,
-        description: d.description ?? null,
-      },
-    });
-  }
-
-  for (const ds of data.designations) {
-    await prisma.designation.upsert({
-      where: { id: ds.id },
-      update: {
-        title: ds.title,
-        code: ds.code,
-        departmentId: ds.departmentId,
-        level: ds.level,
-        minCtc: ds.minCtc,
-        maxCtc: ds.maxCtc,
-      },
-      create: {
-        id: ds.id,
-        title: ds.title,
-        code: ds.code,
-        departmentId: ds.departmentId,
-        level: ds.level,
-        minCtc: ds.minCtc,
-        maxCtc: ds.maxCtc,
-      },
-    });
-  }
-
-  for (const s of data.shifts) {
+  // 3. Shifts & Leave Types
+  const defaultShifts = seedBundle?.shifts ?? [
+    {
+      id: "shift-gen",
+      name: "General Corporate Shift",
+      code: "GEN-01",
+      startTime: "09:30",
+      endTime: "18:30",
+      graceMinutes: 15,
+      halfDayThresholdHours: 4.5,
+      workDays: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"],
+    },
+  ];
+  for (const s of defaultShifts) {
     await prisma.shift.upsert({
       where: { id: s.id },
       update: {
@@ -231,7 +328,12 @@ async function main() {
     });
   }
 
-  for (const lt of data.leaveTypes) {
+  const defaultLeaveTypes = seedBundle?.leaveTypes ?? [
+    { id: "lt-cl", code: "CL", name: "Casual Leave", annualQuota: 12, monthlyAccrual: 1, carryForwardMax: 0, isEncashable: false, isPaid: true, color: "#3b82f6" },
+    { id: "lt-sl", code: "SL", name: "Sick Leave", annualQuota: 12, monthlyAccrual: 1, carryForwardMax: 0, isEncashable: false, isPaid: true, color: "#ef4444" },
+    { id: "lt-pl", code: "PL", name: "Privilege / Earned Leave", annualQuota: 18, monthlyAccrual: 1.5, carryForwardMax: 30, isEncashable: true, isPaid: true, color: "#10b981" },
+  ];
+  for (const lt of defaultLeaveTypes) {
     await prisma.leaveType.upsert({
       where: { id: lt.id },
       update: {
@@ -260,146 +362,171 @@ async function main() {
     });
   }
 
-  for (const h of data.holidays) {
-    const branchConnect = (h.applicableBranchIds as string[]).map((id) => ({ id }));
-    await prisma.holiday.upsert({
-      where: { id: h.id },
-      update: {
-        name: h.name,
-        date: h.date,
-        day: h.day,
-        isOptional: h.isOptional,
-        branches: { set: branchConnect },
-      },
-      create: {
-        id: h.id,
-        name: h.name,
-        date: h.date,
-        day: h.day,
-        isOptional: h.isOptional,
-        branches: { connect: branchConnect },
-      },
-    });
+  // 4. Departments
+  const departmentMap = new Map<string, string>();
+  const usedDeptCodes = new Set<string>();
+  for (const row of rows) {
+    if (!departmentMap.has(row.department)) {
+      const id = `dept-${slugify(row.department)}`;
+      let code = row.department
+        .split(/[\s&]+/)
+        .filter(Boolean)
+        .map((w) => w[0])
+        .join("")
+        .toUpperCase();
+      if (usedDeptCodes.has(code)) {
+        code = `${code}-${usedDeptCodes.size + 1}`;
+      }
+      usedDeptCodes.add(code);
+      await prisma.department.create({
+        data: { id, name: row.department, code },
+      });
+      departmentMap.set(row.department, id);
+    }
   }
 
-  // 3. Employees (Pass 1: without managerId, Pass 2: link managerId)
-  for (const emp of data.employees) {
-    const empPayload = {
-      employeeCode: emp.employeeCode,
-      firstName: emp.firstName,
-      middleName: emp.middleName ?? null,
-      lastName: emp.lastName,
-      email: emp.email.toLowerCase(),
-      personalEmail: emp.personalEmail ?? null,
-      phone: emp.phone,
-      alternatePhone: emp.alternatePhone ?? null,
-      gender: emp.gender as Gender,
-      dob: emp.dob,
-      avatar: emp.avatar ?? null,
-      bloodGroup: emp.bloodGroup ?? null,
-      maritalStatus: emp.maritalStatus ?? null,
-      nationality: emp.nationality ?? null,
-      presentAddress: emp.presentAddress ?? null,
-      permanentAddress: emp.permanentAddress ?? null,
-      presentCity: emp.presentCity ?? null,
-      permanentCity: emp.permanentCity ?? null,
-      presentState: emp.presentState ?? null,
-      permanentState: emp.permanentState ?? null,
-      presentPincode: emp.presentPincode ?? null,
-      permanentPincode: emp.permanentPincode ?? null,
-      emergencyContactName: emp.emergencyContactName ?? null,
-      emergencyContactRelation: emp.emergencyContactRelation ?? null,
-      emergencyContactPhone: emp.emergencyContactPhone ?? null,
-      departmentId: emp.departmentId,
-      designationId: emp.designationId,
-      branchId: emp.branchId,
-      secondaryManagerId: emp.secondaryManagerId ?? null,
-      buddyId: emp.buddyId ?? null,
-      joiningDate: emp.joiningDate,
-      employmentType: emp.employmentType as EmploymentType,
-      status: emp.status as EmploymentStatus,
-      workMode: (emp.workMode as WorkMode | undefined) ?? null,
-      probationMonths: emp.probationMonths ?? null,
-      noticePeriodDays: emp.noticePeriodDays ?? null,
-      shiftId: emp.shiftId,
-      pan: emp.pan ?? null,
-      aadhaar: emp.aadhaar ?? null,
-      uan: emp.uan ?? null,
-      esicNumber: emp.esicNumber ?? null,
-      bankName: emp.bankName ?? null,
-      accountNumber: emp.accountNumber ?? null,
-      ifscCode: emp.ifscCode ?? null,
-      accountHolderName: emp.accountHolderName ?? null,
-      nomineeName: emp.nomineeName ?? null,
-      nomineeRelationship: emp.nomineeRelationship ?? null,
-      monthlyCtc: emp.monthlyCtc ?? 0,
-      annualCtc: emp.annualCtc ?? 0,
-      performanceBonusAmount: emp.performanceBonusAmount ?? null,
-      performanceBonusFrequency: emp.performanceBonusFrequency ?? null,
-      familyDetails: emp.familyDetails ?? undefined,
-      educationDetails: emp.educationDetails ?? undefined,
-      workExperienceDetails: emp.workExperienceDetails ?? undefined,
-      socialDetails: emp.socialDetails ?? undefined,
-      firstReference: emp.firstReference ?? undefined,
-      secondReference: emp.secondReference ?? undefined,
-      policiesAccepted: emp.policiesAccepted ?? false,
-      offerLetterAccepted: emp.offerLetterAccepted ?? false,
-      onboardingCompleted: emp.onboardingCompleted ?? false,
-      onboardingStatus: (emp.onboardingStatus as OnboardingStatus | undefined) ?? null,
-    };
-
-    await prisma.employee.upsert({
-      where: { id: emp.id },
-      update: empPayload,
-      create: { id: emp.id, ...empPayload },
-    });
+  // 5. Designations
+  const designationMap = new Map<string, string>();
+  let desigSeq = 1;
+  for (const row of rows) {
+    const key = `${row.department}::${row.designation}`;
+    if (!designationMap.has(key)) {
+      const id = `desig-${slugify(row.designation)}`;
+      const code = `DES-${String(desigSeq++).padStart(3, "0")}`;
+      await prisma.designation.create({
+        data: {
+          id,
+          title: row.designation,
+          code,
+          departmentId: departmentMap.get(row.department)!,
+          level: "Standard",
+          minCtc: 0,
+          maxCtc: 0,
+        },
+      });
+      designationMap.set(key, id);
+    }
   }
 
-  for (const emp of data.employees) {
-    if (emp.managerId) {
+  // 6. Employees (Pass 1: insert without managerId)
+  const emailToEmployeeId = new Map<string, string>();
+  for (const row of rows) {
+    const { firstName, middleName, lastName } = splitName(row.fullName);
+    const presentAddress = cleanNullable(row.presentAddress);
+    const permanentAddress = cleanNullable(row.permanentAddress);
+    const presentParts = parseAddressParts(presentAddress);
+    const permanentParts = parseAddressParts(permanentAddress);
+    const empId = row.employeeCode;
+
+    await prisma.employee.create({
+      data: {
+        id: empId,
+        employeeCode: row.employeeCode,
+        firstName,
+        middleName,
+        lastName,
+        email: row.officialEmail,
+        personalEmail: cleanNullable(row.personalEmail),
+        phone: row.phone,
+        gender: parseGender(row.gender),
+        dob: row.dob,
+        bloodGroup: cleanNullable(row.bloodGroup),
+        maritalStatus: cleanNullable(row.maritalStatus),
+        nationality: "Indian",
+        presentAddress,
+        permanentAddress,
+        presentCity: presentParts.city ?? cleanNullable(row.location),
+        permanentCity: permanentParts.city,
+        presentState: presentParts.state,
+        permanentState: permanentParts.state,
+        presentPincode: presentParts.pincode,
+        permanentPincode: permanentParts.pincode,
+        emergencyContactPhone: cleanNullable(row.emergencyContact),
+        departmentId: departmentMap.get(row.department)!,
+        designationId: designationMap.get(`${row.department}::${row.designation}`)!,
+        branchId: headOffice.id,
+        joiningDate: row.doj,
+        employmentType: EmploymentType.FULL_TIME,
+        status: EmploymentStatus.ACTIVE,
+        workMode: WorkMode.ON_SITE,
+        noticePeriodDays: parseNoticePeriodDays(row.noticePeriod),
+        shiftId: "shift-gen",
+        pan: cleanNullable(row.pan),
+        aadhaar: cleanNullable(row.aadhaar),
+        uan: cleanNullable(row.uanNo),
+        esicNumber: cleanNullable(row.esicNo),
+        bankName: cleanNullable(row.bankName),
+        accountNumber: cleanNullable(row.accountNumber),
+        ifscCode: cleanNullable(row.ifscCode),
+        accountHolderName: cleanNullable(row.accountHolderName),
+        nomineeName: cleanNullable(row.nominee),
+        familyDetails:
+          row.fatherName || row.motherName || row.spouseName
+            ? {
+                fathersName: cleanNullable(row.fatherName) ?? undefined,
+                mothersName: cleanNullable(row.motherName) ?? undefined,
+                spouseName: cleanNullable(row.spouseName) ?? undefined,
+              }
+            : undefined,
+        educationDetails: row.qualification
+          ? [
+              {
+                id: `edu-${empId}`,
+                educationClass: row.qualification,
+                schoolUniversity: "",
+                boardStudyField: "",
+                year: "",
+              },
+            ]
+          : undefined,
+        socialDetails:
+          row.appVersion || row.appPlatform
+            ? {
+                appVersion: cleanNullable(row.appVersion),
+                appPlatform: cleanNullable(row.appPlatform),
+              }
+            : undefined,
+        onboardingCompleted: true,
+      },
+    });
+
+    emailToEmployeeId.set(row.officialEmail, empId);
+  }
+
+  // Pass 2: link reporting managers by Reporting Manager Email
+  for (const row of rows) {
+    if (!row.reportingManagerEmail) continue;
+    const managerId = emailToEmployeeId.get(row.reportingManagerEmail);
+    if (managerId && managerId !== row.employeeCode) {
       await prisma.employee.update({
-        where: { id: emp.id },
-        data: { managerId: emp.managerId },
+        where: { id: row.employeeCode },
+        data: { managerId },
       });
     }
   }
 
-  // 4. Demo Auth Users (dev password: Password@123)
+  // 7. Auth Users for all 37 employees (dev password: Password@123)
   const defaultPasswordHash = await bcrypt.hash("Password@123", 10);
-  for (const u of DEMO_USERS) {
-    const emp = await prisma.employee.findUnique({ where: { id: u.employeeId } });
-    await prisma.user.upsert({
-      where: { email: u.email.toLowerCase() },
-      update: {
-        name: u.name,
-        role: u.role,
-        employeeId: emp?.id ?? null,
-        avatar: emp?.avatar ?? u.avatar ?? null,
-      },
-      create: {
-        email: u.email.toLowerCase(),
+  for (const row of rows) {
+    await prisma.user.create({
+      data: {
+        email: row.officialEmail,
         passwordHash: defaultPasswordHash,
-        name: u.name,
-        role: u.role,
-        employeeId: emp?.id ?? null,
-        avatar: emp?.avatar ?? u.avatar ?? null,
+        name: row.fullName,
+        role: resolveUserRole(row.employeeCode),
+        employeeId: row.employeeCode,
+        isActive: true,
       },
     });
   }
 
-  // 5. Leave Balances (one per employee x leaveType)
-  for (const emp of data.employees) {
-    for (const lt of data.leaveTypes) {
-      await prisma.leaveBalance.upsert({
-        where: {
-          employeeId_leaveTypeId: {
-            employeeId: emp.id,
-            leaveTypeId: lt.id,
-          },
-        },
-        update: {},
-        create: {
-          employeeId: emp.id,
+  // 8. Leave Balances
+  const leaveTypes = await prisma.leaveType.findMany();
+  for (const row of rows) {
+    for (const lt of leaveTypes) {
+      await prisma.leaveBalance.create({
+        data: {
+          employeeId: row.employeeCode,
           leaveTypeId: lt.id,
           allocated: lt.annualQuota,
           used: 0,
@@ -410,468 +537,33 @@ async function main() {
     }
   }
 
-  // 6. Salary Structures
-  for (const ss of data.salaryStructures) {
-    await prisma.salaryStructure.upsert({
-      where: { employeeId: ss.employeeId },
+  // 9. Keep onboarding config if present
+  if (seedBundle?.onboardingConfig) {
+    const oc = seedBundle.onboardingConfig;
+    await prisma.onboardingConfig.upsert({
+      where: { id: oc.id },
       update: {
-        monthlyCtc: ss.monthlyCtc,
-        annualCtc: ss.annualCtc,
-        basic: ss.basic,
-        hra: ss.hra,
-        specialAllowance: ss.specialAllowance,
-        conveyance: ss.conveyance,
-        medicalAllowance: ss.medicalAllowance,
-        bonus: ss.bonus,
-        pfEmployee: ss.pfEmployee,
-        esicEmployee: ss.esicEmployee,
-        professionalTax: ss.professionalTax,
-        tdsMonthly: ss.tdsMonthly,
-        otherDeductions: ss.otherDeductions ?? 0,
+        tenantId: oc.tenantId,
+        title: oc.title,
+        version: oc.version,
+        isPublished: oc.isPublished,
+        publishedAt: oc.publishedAt ?? null,
+        sections: oc.sections,
       },
       create: {
-        employeeId: ss.employeeId,
-        monthlyCtc: ss.monthlyCtc,
-        annualCtc: ss.annualCtc,
-        basic: ss.basic,
-        hra: ss.hra,
-        specialAllowance: ss.specialAllowance,
-        conveyance: ss.conveyance,
-        medicalAllowance: ss.medicalAllowance,
-        bonus: ss.bonus,
-        pfEmployee: ss.pfEmployee,
-        esicEmployee: ss.esicEmployee,
-        professionalTax: ss.professionalTax,
-        tdsMonthly: ss.tdsMonthly,
-        otherDeductions: ss.otherDeductions ?? 0,
-      },
-    });
-  }
-
-  // 7. Attendance & Punch Logs
-  for (const att of data.attendance) {
-    const record = await prisma.attendanceRecord.upsert({
-      where: {
-        employeeId_date: {
-          employeeId: att.employeeId,
-          date: att.date,
-        },
-      },
-      update: {
-        shiftId: att.shiftId,
-        firstIn: att.firstIn ?? null,
-        lastOut: att.lastOut ?? null,
-        workingHours: att.workingHours ?? 0,
-        lateMinutes: att.lateMinutes ?? 0,
-        status: att.status as AttendanceStatus,
-        regularizationId: att.regularizationId ?? null,
-      },
-      create: {
-        id: att.id,
-        employeeId: att.employeeId,
-        date: att.date,
-        shiftId: att.shiftId,
-        firstIn: att.firstIn ?? null,
-        lastOut: att.lastOut ?? null,
-        workingHours: att.workingHours ?? 0,
-        lateMinutes: att.lateMinutes ?? 0,
-        status: att.status as AttendanceStatus,
-        regularizationId: att.regularizationId ?? null,
-      },
-    });
-
-    await prisma.punchLog.deleteMany({ where: { attendanceRecordId: record.id } });
-    if (Array.isArray(att.punches) && att.punches.length > 0) {
-      await prisma.punchLog.createMany({
-        data: att.punches.map((p: any) => ({
-          attendanceRecordId: record.id,
-          time: p.time,
-          type: p.type as PunchType,
-          source: (p.source as PunchSource) ?? PunchSource.WEB,
-          location: p.location ?? null,
-        })),
-      });
-    }
-  }
-
-  // 8. Regularizations & Leave Requests
-  for (const reg of data.regularizations) {
-    await prisma.attendanceRegularization.upsert({
-      where: { id: reg.id },
-      update: {
-        employeeId: reg.employeeId,
-        date: reg.date,
-        missingPunchType: reg.missingPunchType as MissingPunchType,
-        requestedTime: reg.requestedTime,
-        reason: reg.reason,
-        status: reg.status as RequestStatus,
-        approvedBy: reg.approvedBy ?? null,
-        appliedDate: reg.appliedDate,
-        comments: reg.comments ?? null,
-      },
-      create: {
-        id: reg.id,
-        employeeId: reg.employeeId,
-        date: reg.date,
-        missingPunchType: reg.missingPunchType as MissingPunchType,
-        requestedTime: reg.requestedTime,
-        reason: reg.reason,
-        status: reg.status as RequestStatus,
-        approvedBy: reg.approvedBy ?? null,
-        appliedDate: reg.appliedDate,
-        comments: reg.comments ?? null,
-      },
-    });
-  }
-
-  for (const lr of data.leaveRequests) {
-    await prisma.leaveRequest.upsert({
-      where: { id: lr.id },
-      update: {
-        employeeId: lr.employeeId,
-        leaveTypeId: lr.leaveTypeId,
-        fromDate: lr.fromDate,
-        toDate: lr.toDate,
-        days: lr.days,
-        isHalfDay: lr.isHalfDay ?? false,
-        halfDaySession: (lr.halfDaySession as HalfDaySession | undefined) ?? null,
-        reason: lr.reason,
-        status: lr.status as RequestStatus,
-        appliedDate: lr.appliedDate,
-        reviewedBy: lr.reviewedBy ?? null,
-        reviewedAt: lr.reviewedAt ?? null,
-        rejectionReason: lr.rejectionReason ?? null,
-      },
-      create: {
-        id: lr.id,
-        employeeId: lr.employeeId,
-        leaveTypeId: lr.leaveTypeId,
-        fromDate: lr.fromDate,
-        toDate: lr.toDate,
-        days: lr.days,
-        isHalfDay: lr.isHalfDay ?? false,
-        halfDaySession: (lr.halfDaySession as HalfDaySession | undefined) ?? null,
-        reason: lr.reason,
-        status: lr.status as RequestStatus,
-        appliedDate: lr.appliedDate,
-        reviewedBy: lr.reviewedBy ?? null,
-        reviewedAt: lr.reviewedAt ?? null,
-        rejectionReason: lr.rejectionReason ?? null,
-      },
-    });
-  }
-
-  // 9. Payroll & Payslips
-  for (const pr of data.payrollRecords) {
-    await prisma.payrollRecord.upsert({
-      where: {
-        employeeId_month: {
-          employeeId: pr.employeeId,
-          month: pr.month,
-        },
-      },
-      update: {
-        monthName: pr.monthName,
-        workingDaysInMonth: pr.workingDaysInMonth,
-        presentDays: pr.presentDays,
-        paidLeaveDays: pr.paidLeaveDays,
-        lopDays: pr.lopDays,
-        grossSalary: pr.grossSalary,
-        totalDeductions: pr.totalDeductions,
-        netSalary: pr.netSalary,
-        pfDeduction: pr.pfDeduction,
-        esicDeduction: pr.esicDeduction,
-        ptDeduction: pr.ptDeduction,
-        tdsDeduction: pr.tdsDeduction,
-        lopDeduction: pr.lopDeduction,
-        status: pr.status as PayrollStatus,
-        processedDate: pr.processedDate ?? null,
-        paymentMode: pr.paymentMode as PaymentMode,
-        transactionRef: pr.transactionRef ?? null,
-      },
-      create: {
-        id: pr.id,
-        month: pr.month,
-        monthName: pr.monthName,
-        employeeId: pr.employeeId,
-        workingDaysInMonth: pr.workingDaysInMonth,
-        presentDays: pr.presentDays,
-        paidLeaveDays: pr.paidLeaveDays,
-        lopDays: pr.lopDays,
-        grossSalary: pr.grossSalary,
-        totalDeductions: pr.totalDeductions,
-        netSalary: pr.netSalary,
-        pfDeduction: pr.pfDeduction,
-        esicDeduction: pr.esicDeduction,
-        ptDeduction: pr.ptDeduction,
-        tdsDeduction: pr.tdsDeduction,
-        lopDeduction: pr.lopDeduction,
-        status: pr.status as PayrollStatus,
-        processedDate: pr.processedDate ?? null,
-        paymentMode: pr.paymentMode as PaymentMode,
-        transactionRef: pr.transactionRef ?? null,
-      },
-    });
-  }
-
-  for (const ps of data.payslips) {
-    await prisma.payslip.upsert({
-      where: { payrollRecordId: ps.payrollRecordId },
-      update: {
-        employeeId: ps.employeeId,
-        month: ps.month,
-        year: ps.year,
-        issueDate: ps.issueDate,
-      },
-      create: {
-        id: ps.id,
-        payrollRecordId: ps.payrollRecordId,
-        employeeId: ps.employeeId,
-        month: ps.month,
-        year: ps.year,
-        issueDate: ps.issueDate,
-      },
-    });
-  }
-
-  // 10. Recruitment (Jobs & Candidates)
-  for (const job of data.jobs) {
-    await prisma.jobPosting.upsert({
-      where: { id: job.id },
-      update: {
-        title: job.title,
-        departmentId: job.departmentId,
-        location: job.location,
-        type: job.type as JobType,
-        experience: job.experience,
-        salaryRange: job.salaryRange,
-        openingsCount: job.openingsCount,
-        status: job.status as JobStatus,
-        postedDate: job.postedDate,
-        closingDate: job.closingDate ?? null,
-        description: job.description,
-        requirements: job.requirements ?? [],
-      },
-      create: {
-        id: job.id,
-        title: job.title,
-        departmentId: job.departmentId,
-        location: job.location,
-        type: job.type as JobType,
-        experience: job.experience,
-        salaryRange: job.salaryRange,
-        openingsCount: job.openingsCount,
-        status: job.status as JobStatus,
-        postedDate: job.postedDate,
-        closingDate: job.closingDate ?? null,
-        description: job.description,
-        requirements: job.requirements ?? [],
-      },
-    });
-  }
-
-  for (const cand of data.candidates) {
-    await prisma.candidate.upsert({
-      where: { id: cand.id },
-      update: {
-        jobId: cand.jobId,
-        fullName: cand.fullName,
-        email: cand.email,
-        phone: cand.phone,
-        currentCompany: cand.currentCompany ?? null,
-        currentDesignation: cand.currentDesignation ?? null,
-        experienceYears: cand.experienceYears,
-        expectedCtc: cand.expectedCtc,
-        stage: cand.stage as CandidateStage,
-        rating: cand.rating ?? 0,
-        appliedDate: cand.appliedDate,
-        resumeR2Key: cand.resumeUrl ?? null,
-        notes: cand.notes ?? null,
-      },
-      create: {
-        id: cand.id,
-        jobId: cand.jobId,
-        fullName: cand.fullName,
-        email: cand.email,
-        phone: cand.phone,
-        currentCompany: cand.currentCompany ?? null,
-        currentDesignation: cand.currentDesignation ?? null,
-        experienceYears: cand.experienceYears,
-        expectedCtc: cand.expectedCtc,
-        stage: cand.stage as CandidateStage,
-        rating: cand.rating ?? 0,
-        appliedDate: cand.appliedDate,
-        resumeR2Key: cand.resumeUrl ?? null,
-        notes: cand.notes ?? null,
-      },
-    });
-  }
-
-  // 11. Assets & Performance
-  for (const asset of data.assets) {
-    await prisma.companyAsset.upsert({
-      where: { id: asset.id },
-      update: {
-        assetTag: asset.assetTag,
-        name: asset.name,
-        category: asset.category as AssetCategory,
-        model: asset.model,
-        serialNumber: asset.serialNumber,
-        purchaseDate: asset.purchaseDate,
-        warrantyExpiry: asset.warrantyExpiry,
-        purchaseCost: asset.purchaseCost,
-        status: asset.status as AssetStatus,
-        condition: asset.condition as AssetCondition,
-        assignedToEmployeeId: asset.assignedToEmployeeId ?? null,
-        assignedDate: asset.assignedDate ?? null,
-        notes: asset.notes ?? null,
-      },
-      create: {
-        id: asset.id,
-        assetTag: asset.assetTag,
-        name: asset.name,
-        category: asset.category as AssetCategory,
-        model: asset.model,
-        serialNumber: asset.serialNumber,
-        purchaseDate: asset.purchaseDate,
-        warrantyExpiry: asset.warrantyExpiry,
-        purchaseCost: asset.purchaseCost,
-        status: asset.status as AssetStatus,
-        condition: asset.condition as AssetCondition,
-        assignedToEmployeeId: asset.assignedToEmployeeId ?? null,
-        assignedDate: asset.assignedDate ?? null,
-        notes: asset.notes ?? null,
-      },
-    });
-  }
-
-  for (const goal of data.goals) {
-    await prisma.performanceGoal.upsert({
-      where: { id: goal.id },
-      update: {
-        title: goal.title,
-        quarter: goal.quarter,
-        departmentId: goal.departmentId,
-        ownerEmployeeId: goal.ownerEmployeeId,
-        priority: goal.priority as GoalPriority,
-        status: goal.status as GoalStatus,
-        progressPercent: goal.progressPercent,
-        dueDate: goal.dueDate,
-      },
-      create: {
-        id: goal.id,
-        title: goal.title,
-        quarter: goal.quarter,
-        departmentId: goal.departmentId,
-        ownerEmployeeId: goal.ownerEmployeeId,
-        priority: goal.priority as GoalPriority,
-        status: goal.status as GoalStatus,
-        progressPercent: goal.progressPercent,
-        dueDate: goal.dueDate,
-      },
-    });
-
-    await prisma.keyResult.deleteMany({ where: { goalId: goal.id } });
-    if (Array.isArray(goal.keyResults) && goal.keyResults.length > 0) {
-      await prisma.keyResult.createMany({
-        data: goal.keyResults.map((kr: any) => ({
-          id: kr.id,
-          goalId: goal.id,
-          title: kr.title,
-          target: kr.target,
-          current: kr.current,
-          unit: kr.unit,
-        })),
-      });
-    }
-  }
-
-  for (const rev of data.appraisals) {
-    await prisma.appraisalReview.upsert({
-      where: { id: rev.id },
-      update: {
-        cycle: rev.cycle,
-        employeeId: rev.employeeId,
-        reviewerId: rev.reviewerId,
-        selfRating: rev.selfRating ?? 0,
-        managerRating: rev.managerRating ?? 0,
-        status: rev.status as AppraisalStatus,
-        feedback: rev.feedback ?? null,
-        submittedDate: rev.submittedDate ?? null,
-      },
-      create: {
-        id: rev.id,
-        cycle: rev.cycle,
-        employeeId: rev.employeeId,
-        reviewerId: rev.reviewerId,
-        selfRating: rev.selfRating ?? 0,
-        managerRating: rev.managerRating ?? 0,
-        status: rev.status as AppraisalStatus,
-        feedback: rev.feedback ?? null,
-        submittedDate: rev.submittedDate ?? null,
-      },
-    });
-  }
-
-  // 12. Onboarding Config & Dossiers
-  await prisma.onboardingConfig.upsert({
-    where: { id: data.onboardingConfig.id },
-    update: {
-      tenantId: data.onboardingConfig.tenantId,
-      title: data.onboardingConfig.title,
-      version: data.onboardingConfig.version,
-      isPublished: data.onboardingConfig.isPublished,
-      publishedAt: data.onboardingConfig.publishedAt ?? null,
-      sections: data.onboardingConfig.sections,
-    },
-    create: {
-      id: data.onboardingConfig.id,
-      tenantId: data.onboardingConfig.tenantId,
-      title: data.onboardingConfig.title,
-      version: data.onboardingConfig.version,
-      isPublished: data.onboardingConfig.isPublished,
-      publishedAt: data.onboardingConfig.publishedAt ?? null,
-      sections: data.onboardingConfig.sections,
-    },
-  });
-
-  for (const dos of data.onboardingDossiers) {
-    await prisma.candidateDossier.upsert({
-      where: { id: dos.id },
-      update: {
-        employeeId: dos.employeeId,
-        configId: dos.configId,
-        configVersion: dos.configVersion,
-        status: dos.status as OnboardingSubmissionStatus,
-        currentSectionId: dos.currentSectionId ?? null,
-        formData: dos.formData,
-        uploadedDocuments: dos.uploadedDocuments,
-        reviewNotes: dos.reviewNotes ?? null,
-        submittedAt: dos.submittedAt ? new Date(dos.submittedAt) : null,
-        reviewedAt: dos.reviewedAt ? new Date(dos.reviewedAt) : null,
-        reviewedBy: dos.reviewedBy ?? null,
-        approvedAt: dos.approvedAt ? new Date(dos.approvedAt) : null,
-      },
-      create: {
-        id: dos.id,
-        employeeId: dos.employeeId,
-        configId: dos.configId,
-        configVersion: dos.configVersion,
-        status: dos.status as OnboardingSubmissionStatus,
-        currentSectionId: dos.currentSectionId ?? null,
-        formData: dos.formData,
-        uploadedDocuments: dos.uploadedDocuments,
-        reviewNotes: dos.reviewNotes ?? null,
-        submittedAt: dos.submittedAt ? new Date(dos.submittedAt) : null,
-        reviewedAt: dos.reviewedAt ? new Date(dos.reviewedAt) : null,
-        reviewedBy: dos.reviewedBy ?? null,
-        approvedAt: dos.approvedAt ? new Date(dos.approvedAt) : null,
+        id: oc.id,
+        tenantId: oc.tenantId,
+        title: oc.title,
+        version: oc.version,
+        isPublished: oc.isPublished,
+        publishedAt: oc.publishedAt ?? null,
+        sections: oc.sections,
       },
     });
   }
 
   console.log(
-    `Seeded: ${data.employees.length} employees, ${DEMO_USERS.length} auth users, ${data.attendance.length} attendance records, ${data.payrollRecords.length} payroll records.`
+    `Seeded Gryphon Academy: ${rows.length} employees, ${departmentMap.size} departments, ${designationMap.size} designations, ${rows.length} auth users.`
   );
 }
 
@@ -883,4 +575,3 @@ main()
   .finally(async () => {
     await prisma.$disconnect();
   });
-
