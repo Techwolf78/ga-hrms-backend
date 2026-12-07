@@ -1,3 +1,4 @@
+
 import { z } from "zod";
 
 export const updateOnboardingConfigSchema = z.object({
@@ -10,12 +11,12 @@ export const updateOnboardingConfigSchema = z.object({
 
 export const saveDossierDraftSchema = z.object({
   currentSectionId: z.string().optional(),
-  formData: z.record(z.any()).default({}),
+  formData: z.record(z.string(), z.any()).default({}),
   uploadedDocuments: z.array(z.any()).optional(),
 });
 
 export const submitDossierSchema = z.object({
-  formData: z.record(z.any()).default({}),
+  formData: z.record(z.string(), z.any()).default({}),
   uploadedDocuments: z.array(z.any()).default([]),
 });
 
