@@ -28,6 +28,23 @@ export const biometricSyncSchema = z.object({
       date: z.string().min(8),
       time: z.string().min(4),
       type: z.enum(["IN", "OUT"]),
+    })
+  ),
+});
+
+export const importLogsSchema = z.object({
+  logs: z
+    .array(
+      z.object({
+        employeeCode: z.string().min(1),
+        date: z.string().min(8), // YYYY-MM-DD
+        time: z.string().min(4), // HH:mm
+        attState: z.string().optional(),
+        deviceName: z.string().optional(),
+      })
+    )
+    .min(1),
+});
       location: z.string().optional(),
     })
   ),

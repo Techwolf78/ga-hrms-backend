@@ -395,3 +395,147 @@ attendanceRouter.post(
   })
 );
 
+// Bulk import raw device logs (e.g. TSV/XLS export from biometric device)
+attendanceRouter.post(
+  "/import-logs",
+  requirePermission("employees:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const logs = Array.isArray(req.body?.logs) ? req.body.logs : [];
+    if (logs.length === 0) {
+      return res.status(400).json({ success: false, message: "No logs provided" });
+    }
+
+    const employees = await prisma.employee.findMany({
+      include: { shift: true },
+    });
+    const empByCode = new Map(
+      employees.map((e) => [e.employeeCode.trim().toUpperCase(), e])
+    );
+
+    const defaultShift = await prisma.shift.findFirst();
+
+    // Group logs by (employeeId, date)
+    const grouped = new Map<
+      string,
+      {
+        employee: (typeof employees)[number];
+        date: string;
+        punches: { time: string; attState?: string; deviceName?: string }[];
+      }
+    >();
+    const unmatchedCodes = new Set<string>();
+
+    for (const row of logs) {
+      const code = String(row.employeeCode || "").trim().toUpperCase();
+      const date = String(row.date || "").trim();
+      const time = String(row.time || "").trim();
+      if (!code || !date || !time) continue;
+
+      const emp = empByCode.get(code);
+      if (!emp) {
+        unmatchedCodes.add(code);
+        continue;
+      }
+
+      const key = `${emp.id}__${date}`;
+      if (!grouped.has(key)) {
+        grouped.set(key, { employee: emp, date, punches: [] });
+      }
+      grouped.get(key)!.punches.push({
+        time,
+        attState: row.attState,
+        deviceName: row.deviceName,
+      });
+    }
+
+    let importedRecords = 0;
+    let totalPunches = 0;
+
+    for (const { employee, date, punches } of grouped.values()) {
+      const sorted = [...punches].sort((a, b) => a.time.localeCompare(b.time));
+      const firstIn = sorted[0].time;
+      const lastOut = sorted.length > 1 ? sorted[sorted.length - 1].time : null;
+      const workingHours = lastOut ? computeWorkingHours(firstIn, lastOut) : 0;
+
+      const shift = employee.shift || defaultShift;
+      const shiftId = shift?.id || employee.shiftId;
+      let lateMinutes = 0;
+      if (shift?.startTime) {
+        const [sh, sm] = shift.startTime.split(":").map(Number);
+        const [ih, im] = firstIn.split(":").map(Number);
+        const diff = ih * 60 + im - (sh * 60 + sm);
+        if (diff > (shift.graceMinutes ?? 15)) {
+          lateMinutes = diff;
+        }
+      }
+
+      const status =
+        workingHours > 0 && shift && workingHours < (shift.halfDayThresholdHours ?? 4.5)
+          ? "HALF_DAY"
+          : lateMinutes > 0
+          ? "LATE"
+          : "PRESENT";
+
+      const record = await prisma.attendanceRecord.upsert({
+        where: { employeeId_date: { employeeId: employee.id, date } },
+        create: {
+          employeeId: employee.id,
+          date,
+          shiftId,
+          firstIn,
+          lastOut,
+          workingHours,
+          lateMinutes,
+          status,
+        },
+        update: {
+          firstIn,
+          lastOut,
+          workingHours,
+          lateMinutes,
+          status,
+        },
+      });
+
+      // Replace punches for this record with imported punches
+      await prisma.punchLog.deleteMany({
+        where: { attendanceRecordId: record.id },
+      });
+
+      await prisma.punchLog.createMany({
+        data: sorted.map((p, idx) => ({
+          attendanceRecordId: record.id,
+          employeeId: employee.id,
+          timestamp: `${date}T${p.time}:00`,
+          type:
+            p.attState?.toLowerCase().includes("out") || (sorted.length > 1 && idx === sorted.length - 1)
+              ? "OUT"
+              : "IN",
+          source: "BIOMETRIC_DEVICE",
+          location: p.deviceName || "Biometric Device",
+        })),
+      });
+
+      importedRecords++;
+      totalPunches += sorted.length;
+    }
+
+    await recordAuditLog({
+      req,
+      action: "Import Attendance Logs",
+      module: "Attendance",
+      recordId: "BULK_IMPORT",
+      details: `Imported ${importedRecords} attendance records (${totalPunches} punches). Unmatched codes: ${unmatchedCodes.size}`,
+    });
+
+    res.json({
+      success: true,
+      data: {
+        importedRecords,
+        totalPunches,
+        unmatchedCodes: Array.from(unmatchedCodes),
+      },
+    });
+  })
+);
+
