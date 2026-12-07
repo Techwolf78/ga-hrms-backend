@@ -28,6 +28,7 @@ export const biometricSyncSchema = z.object({
       date: z.string().min(8),
       time: z.string().min(4),
       type: z.enum(["IN", "OUT"]),
+      location: z.string().optional(),
     })
   ),
 });
@@ -44,10 +45,6 @@ export const importLogsSchema = z.object({
       })
     )
     .min(1),
-});
-      location: z.string().optional(),
-    })
-  ),
 });
 
 export const createRegularizationSchema = z.object({

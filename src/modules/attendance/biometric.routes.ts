@@ -91,16 +91,6 @@ biometricRouter.post(
         continue;
       }
 
-      if (serial !== null && !Number.isNaN(serial)) {
-        const existingSerial = await prisma.punchLog.findUnique({
-          where: { biometricSerial: serial },
-          select: { id: true },
-        });
-        if (existingSerial) {
-          skippedDuplicates++;
-          continue;
-        }
-      }
 
       const record = await prisma.attendanceRecord.upsert({
         where: {
@@ -125,7 +115,6 @@ biometricRouter.post(
           type: rawStatus as PunchType,
           source: PunchSource.BIOMETRIC_DEVICE,
           location: "Biometric Device",
-          biometricSerial: serial !== null && !Number.isNaN(serial) ? serial : null,
         },
       });
 
