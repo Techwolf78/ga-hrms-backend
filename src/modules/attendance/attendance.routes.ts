@@ -506,9 +506,7 @@ attendanceRouter.post(
       await prisma.punchLog.createMany({
         data: sorted.map((p, idx) => ({
           attendanceRecordId: record.id,
-          employeeId: employee.id,
           time: p.time,
-          timestamp: `${date}T${p.time}:00`,
           type:
             p.attState?.toLowerCase().includes("out") || (sorted.length > 1 && idx === sorted.length - 1)
               ? "OUT"
