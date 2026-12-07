@@ -7,6 +7,7 @@ import { validate } from "../../middleware/validate";
 import { ApiError } from "../../utils/apiError";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { recordAuditLog } from "../../utils/audit";
+import { evaluateGryphonAttendance } from "./attendance.rules";
 import {
   biometricSyncSchema,
   createRegularizationSchema,
@@ -452,7 +453,12 @@ attendanceRouter.post(
     let importedRecords = 0;
     let totalPunches = 0;
 
-    for (const { employee, date, punches } of grouped.values()) {
+    // Sort chronologically by date so monthly late counters evaluate in order
+    const sortedGroups = Array.from(grouped.values()).sort((a, b) =>
+      a.date.localeCompare(b.date)
+    );
+
+    for (const { employee, date, punches } of sortedGroups) {
       const sorted = [...punches].sort((a, b) => a.time.localeCompare(b.time));
       const firstIn = sorted[0].time;
       const lastOut = sorted.length > 1 ? sorted[sorted.length - 1].time : null;
@@ -460,22 +466,12 @@ attendanceRouter.post(
 
       const shift = employee.shift || defaultShift;
       const shiftId = shift?.id || employee.shiftId;
-      let lateMinutes = 0;
-      if (shift?.startTime) {
-        const [sh, sm] = shift.startTime.split(":").map(Number);
-        const [ih, im] = firstIn.split(":").map(Number);
-        const diff = ih * 60 + im - (sh * 60 + sm);
-        if (diff > (shift.graceMinutes ?? 15)) {
-          lateMinutes = diff;
-        }
-      }
 
-      const status =
-        workingHours > 0 && shift && workingHours < (shift.halfDayThresholdHours ?? 4.5)
-          ? "HALF_DAY"
-          : lateMinutes > 0
-          ? "LATE"
-          : "PRESENT";
+      const evaluated = await evaluateGryphonAttendance({
+        employeeId: employee.id,
+        date,
+        firstIn,
+      });
 
       const record = await prisma.attendanceRecord.upsert({
         where: { employeeId_date: { employeeId: employee.id, date } },
@@ -486,15 +482,15 @@ attendanceRouter.post(
           firstIn,
           lastOut,
           workingHours,
-          lateMinutes,
-          status,
+          lateMinutes: evaluated.lateMinutes,
+          status: evaluated.status,
         },
         update: {
           firstIn,
           lastOut,
           workingHours,
-          lateMinutes,
-          status,
+          lateMinutes: evaluated.lateMinutes,
+          status: evaluated.status,
         },
       });
 
