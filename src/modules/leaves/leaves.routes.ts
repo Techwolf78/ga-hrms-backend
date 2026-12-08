@@ -9,6 +9,7 @@ import { recordAuditLog } from "../../utils/audit";
 import { validateGryphonLeaveApplication } from "./leaves.rules";
 import {
   createHolidaySchema,
+  updateHolidaySchema,
   createLeaveRequestSchema,
   reviewLeaveRequestSchema,
   updateLeaveTypeSchema,
@@ -85,27 +86,87 @@ leavesRouter.patch(
 );
 
 // --- HOLIDAYS ---
+const WEEKDAYS = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+] as const;
+
+function getWeekdayFromDate(dateStr: string): string {
+  const parts = dateStr.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return "";
+  const date = new Date(parts[0], parts[1] - 1, parts[2]);
+  return isNaN(date.getTime()) ? "" : WEEKDAYS[date.getDay()];
+}
+
 leavesRouter.post(
   "/holidays",
   requirePermission("org:write"),
   validate({ body: createHolidaySchema }),
   asyncHandler(async (req: Request, res: Response) => {
-    const { name, date, day, isOptional, branchIds } = req.body as {
+    const {
+      name,
+      date,
+      day,
+      year,
+      isOptional,
+      status = "PUBLISHED",
+      branchIds,
+      applicableBranchIds,
+    } = req.body as {
       name: string;
       date: string;
-      day: string;
+      day?: string;
+      year?: number;
       isOptional: boolean;
+      status?: "DRAFT" | "PUBLISHED";
       branchIds?: string[];
+      applicableBranchIds?: string[];
     };
+
+    const resolvedBranchIds = applicableBranchIds ?? branchIds ?? [];
+    if (resolvedBranchIds.length === 0) {
+      res.status(400).json({
+        success: false,
+        message: "At least one applicable location is required.",
+      });
+      return;
+    }
+
+    const existingOnDate = await prisma.holiday.findMany({
+      where: { date },
+      include: { branches: true },
+    });
+    const overlapping = existingOnDate.find((h) =>
+      h.branches.some((b) => resolvedBranchIds.includes(b.id))
+    );
+    if (overlapping) {
+      res.status(409).json({
+        success: false,
+        message: `Holiday "${overlapping.name}" already exists on ${date} for one or more selected locations.`,
+      });
+      return;
+    }
+
+    const actor = req.user?.email || req.user?.userId || "System";
+    const derivedDay = day || getWeekdayFromDate(date);
+    const derivedYear = year ?? (Number(date.slice(0, 4)) || new Date().getFullYear());
+
     const holiday = await prisma.holiday.create({
       data: {
-        name,
+        name: name.trim(),
         date,
-        day,
+        day: derivedDay,
+        year: derivedYear,
         isOptional,
-        ...(branchIds && branchIds.length > 0
-          ? { branches: { connect: branchIds.map((id) => ({ id })) } }
-          : {}),
+        status,
+        createdBy: actor,
+        updatedBy: actor,
+        branches: { connect: resolvedBranchIds.map((id) => ({ id })) },
       },
       include: { branches: true },
     });
@@ -114,7 +175,7 @@ leavesRouter.post(
       action: "Holiday Added",
       module: "Leaves",
       recordId: holiday.id,
-      details: `Added holiday ${holiday.name} (${holiday.date})`,
+      details: `Added holiday ${holiday.name} (${holiday.date}, ${holiday.status})`,
     });
     res.status(201).json({
       success: true,
@@ -123,8 +184,110 @@ leavesRouter.post(
         name: holiday.name,
         date: holiday.date,
         day: holiday.day,
+        year: holiday.year,
         isOptional: holiday.isOptional,
-        applicableBranches: holiday.branches.map((b) => b.id),
+        status: holiday.status,
+        applicableBranchIds: holiday.branches.map((b) => b.id),
+        createdBy: holiday.createdBy,
+        updatedBy: holiday.updatedBy,
+        createdAt: holiday.createdAt,
+        updatedAt: holiday.updatedAt,
+      },
+    });
+  })
+);
+
+leavesRouter.put(
+  "/holidays/:id",
+  requirePermission("org:write"),
+  validate({ body: updateHolidaySchema }),
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const existing = await prisma.holiday.findUnique({
+      where: { id },
+      include: { branches: true },
+    });
+    if (!existing) {
+      res.status(404).json({ success: false, message: "Holiday not found." });
+      return;
+    }
+
+    const body = req.body as {
+      name?: string;
+      date?: string;
+      year?: number;
+      isOptional?: boolean;
+      status?: "DRAFT" | "PUBLISHED";
+      branchIds?: string[];
+      applicableBranchIds?: string[];
+    };
+
+    const nextDate = body.date ?? existing.date;
+    const nextBranchIds =
+      body.applicableBranchIds ?? body.branchIds ?? existing.branches.map((b) => b.id);
+
+    if (nextBranchIds.length === 0) {
+      res.status(400).json({
+        success: false,
+        message: "At least one applicable location is required.",
+      });
+      return;
+    }
+
+    const existingOnDate = await prisma.holiday.findMany({
+      where: { date: nextDate, id: { not: id } },
+      include: { branches: true },
+    });
+    const overlapping = existingOnDate.find((h) =>
+      h.branches.some((b) => nextBranchIds.includes(b.id))
+    );
+    if (overlapping) {
+      res.status(409).json({
+        success: false,
+        message: `Holiday "${overlapping.name}" already exists on ${nextDate} for one or more selected locations.`,
+      });
+      return;
+    }
+
+    const actor = req.user?.email || req.user?.userId || "System";
+    const holiday = await prisma.holiday.update({
+      where: { id },
+      data: {
+        ...(body.name !== undefined ? { name: body.name.trim() } : {}),
+        date: nextDate,
+        day: getWeekdayFromDate(nextDate),
+        year: body.year ?? (Number(nextDate.slice(0, 4)) || existing.year),
+        ...(body.isOptional !== undefined ? { isOptional: body.isOptional } : {}),
+        ...(body.status !== undefined ? { status: body.status } : {}),
+        updatedBy: actor,
+        branches: { set: nextBranchIds.map((bId) => ({ id: bId })) },
+      },
+      include: { branches: true },
+    });
+
+    await recordAuditLog({
+      req,
+      action: "Holiday Updated",
+      module: "Leaves",
+      recordId: holiday.id,
+      details: `Updated holiday ${holiday.name} (${holiday.date}, ${holiday.status})`,
+    });
+
+    res.json({
+      success: true,
+      data: {
+        id: holiday.id,
+        name: holiday.name,
+        date: holiday.date,
+        day: holiday.day,
+        year: holiday.year,
+        isOptional: holiday.isOptional,
+        status: holiday.status,
+        applicableBranchIds: holiday.branches.map((b) => b.id),
+        createdBy: holiday.createdBy,
+        updatedBy: holiday.updatedBy,
+        createdAt: holiday.createdAt,
+        updatedAt: holiday.updatedAt,
       },
     });
   })
@@ -135,7 +298,15 @@ leavesRouter.delete(
   requirePermission("org:write"),
   asyncHandler(async (req: Request, res: Response) => {
     const id = String(req.params.id);
+    const existing = await prisma.holiday.findUnique({ where: { id } });
     await prisma.holiday.delete({ where: { id } });
+    await recordAuditLog({
+      req,
+      action: "Holiday Deleted",
+      module: "Leaves",
+      recordId: id,
+      details: `Deleted holiday ${existing?.name || id} (${existing?.date || ""})`,
+    });
     res.json({ success: true, data: { deleted: true } });
   })
 );
