@@ -85,45 +85,6 @@ leavesRouter.patch(
   })
 );
 
-// --- LEAVE ACCRUAL SYNC (CL: 45d->1, SL: 4 Jan + 4 Jul, EL: 1/month on 1st) ---
-leavesRouter.post(
-  "/accrue",
-  requirePermission("employees:write"),
-  asyncHandler(async (req: Request, res: Response) => {
-    const employeeId = typeof req.body?.employeeId === "string" ? req.body.employeeId.trim() : undefined;
-
-    if (employeeId) {
-      const accrued = await syncEmployeeLeaveBalances(employeeId);
-      if (!accrued) {
-        throw new ApiError(404, "Employee not found or missing joiningDate");
-      }
-      res.json({ success: true, data: { employeeId, accrued } });
-      return;
-    }
-
-    const employees = await prisma.employee.findMany({
-      where: { status: { in: ["ACTIVE", "PROBATION", "NOTICE_PERIOD"] } },
-      select: { id: true },
-    });
-
-    let syncedCount = 0;
-    for (const emp of employees) {
-      const result = await syncEmployeeLeaveBalances(emp.id);
-      if (result) syncedCount++;
-    }
-
-    await recordAuditLog({
-      req,
-      action: "Leave Accrual Synced",
-      module: "Leaves",
-      recordId: "BULK_ACCRUE",
-      details: `Synced CL/SL/EL leave balances for ${syncedCount} employees.`,
-    });
-
-    res.json({ success: true, data: { syncedCount } });
-  })
-);
-
 // --- HOLIDAYS ---
 const WEEKDAYS = [
   "Sunday",
@@ -532,45 +493,6 @@ leavesRouter.post(
     });
 
     res.json({ success: true, data: updated });
-  })
-);
-
-// --- LEAVE ACCRUAL SYNC (CL: 45d->1, SL: 4 Jan + 4 Jul, EL: 1/month on 1st) ---
-leavesRouter.post(
-  "/accrue",
-  requirePermission("employees:write"),
-  asyncHandler(async (req: Request, res: Response) => {
-    const employeeId = typeof req.body?.employeeId === "string" ? req.body.employeeId.trim() : undefined;
-
-    if (employeeId) {
-      const accrued = await syncEmployeeLeaveBalances(employeeId);
-      if (!accrued) {
-        throw new ApiError(404, "Employee not found or missing joiningDate");
-      }
-      res.json({ success: true, data: { employeeId, accrued } });
-      return;
-    }
-
-    const employees = await prisma.employee.findMany({
-      where: { status: { in: ["ACTIVE", "PROBATION", "NOTICE_PERIOD"] } },
-      select: { id: true },
-    });
-
-    let syncedCount = 0;
-    for (const emp of employees) {
-      const result = await syncEmployeeLeaveBalances(emp.id);
-      if (result) syncedCount++;
-    }
-
-    await recordAuditLog({
-      req,
-      action: "Leave Accrual Synced",
-      module: "Leaves",
-      recordId: "BULK_ACCRUE",
-      details: `Synced CL/SL/EL leave balances for ${syncedCount} employees.`,
-    });
-
-    res.json({ success: true, data: { syncedCount } });
   })
 );
 
