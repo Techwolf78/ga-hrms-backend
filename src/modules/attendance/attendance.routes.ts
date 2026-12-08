@@ -298,6 +298,11 @@ attendanceRouter.post(
       throw new ApiError(400, "employeeId is required");
     }
 
+    const existingAtt = await prisma.attendanceRecord.findUnique({
+      where: { employeeId_date: { employeeId, date: body.date } },
+      select: { firstIn: true, lastOut: true, status: true },
+    });
+
     const reg = await prisma.attendanceRegularization.create({
       data: {
         employeeId,
@@ -307,6 +312,9 @@ attendanceRouter.post(
         reason: body.reason,
         status: "PENDING",
         appliedDate: new Date().toISOString().split("T")[0],
+        originalFirstIn: existingAtt?.firstIn ?? null,
+        originalLastOut: existingAtt?.lastOut ?? null,
+        originalStatus: existingAtt?.status ?? null,
       },
     });
 
@@ -350,6 +358,18 @@ attendanceRouter.post(
           const existingAtt = await tx.attendanceRecord.findUnique({
             where: { employeeId_date: { employeeId: emp.id, date: reg.date } },
           });
+
+          if (reg.originalStatus === null && existingAtt) {
+            await tx.attendanceRegularization.update({
+              where: { id },
+              data: {
+                originalFirstIn: existingAtt.firstIn,
+                originalLastOut: existingAtt.lastOut,
+                originalStatus: existingAtt.status,
+              },
+            });
+          }
+
           if (existingAtt) {
             const firstIn = reg.missingPunchType === "IN" ? reg.requestedTime : existingAtt.firstIn || "09:30";
             const lastOut = reg.missingPunchType === "OUT" ? reg.requestedTime : existingAtt.lastOut || "18:30";
@@ -531,6 +551,253 @@ attendanceRouter.post(
         totalPunches,
         unmatchedCodes: Array.from(unmatchedCodes),
       },
+    });
+  })
+);
+
+// --- ATTENDANCE LOGS (Admin & Super Admin only) ---
+attendanceRouter.get(
+  "/logs",
+  asyncHandler(async (req: Request, res: Response) => {
+    if (!req.user || !["SUPER_ADMIN", "HR_ADMIN"].includes(req.user.role)) {
+      throw new ApiError(403, "Only Admin or Super Admin can view attendance logs");
+    }
+
+    const month = typeof req.query.month === "string" ? req.query.month.trim() : undefined;
+    const date = typeof req.query.date === "string" ? req.query.date.trim() : undefined;
+    const employeeId = typeof req.query.employeeId === "string" ? req.query.employeeId.trim() : undefined;
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+
+    const recordWhere: {
+      employeeId?: string;
+      date?: string | { startsWith: string };
+    } = {};
+
+    if (employeeId) recordWhere.employeeId = employeeId;
+    if (date) {
+      recordWhere.date = date;
+    } else if (month) {
+      recordWhere.date = { startsWith: month };
+    }
+
+    const [logs, total] = await Promise.all([
+      prisma.punchLog.findMany({
+        where: { attendanceRecord: recordWhere },
+        include: {
+          attendanceRecord: {
+            select: {
+              id: true,
+              date: true,
+              employeeId: true,
+              firstIn: true,
+              lastOut: true,
+              status: true,
+              employee: {
+                select: {
+                  id: true,
+                  employeeCode: true,
+                  firstName: true,
+                  lastName: true,
+                  departmentId: true,
+                },
+              },
+            },
+          },
+        },
+        orderBy: [{ attendanceRecord: { date: "desc" } }, { time: "desc" }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      prisma.punchLog.count({
+        where: { attendanceRecord: recordWhere },
+      }),
+    ]);
+
+    res.json({
+      success: true,
+      data: logs,
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    });
+  })
+);
+
+// --- ATTENDANCE LOG SUMMARY (Users see full logs for current month; firstIn/lastOut only for other months) ---
+attendanceRouter.get(
+  "/summary",
+  asyncHandler(async (req: Request, res: Response) => {
+    if (!req.user) {
+      throw new ApiError(401, "Authentication required");
+    }
+
+    const isAdmin = ["SUPER_ADMIN", "HR_ADMIN"].includes(req.user.role);
+    const currentMonth = new Date().toISOString().slice(0, 7);
+    const requestedMonth =
+      typeof req.query.month === "string" && /^\d{4}-\d{2}$/.test(req.query.month.trim())
+        ? req.query.month.trim()
+        : currentMonth;
+
+    const isCurrentMonth = requestedMonth === currentMonth;
+    const includeFullLogs = isAdmin || isCurrentMonth;
+
+    let targetEmployeeId: string | undefined =
+      typeof req.query.employeeId === "string" ? req.query.employeeId.trim() : undefined;
+
+    if (!isAdmin) {
+      if (targetEmployeeId && targetEmployeeId !== req.user.employeeId) {
+        if (req.user.role === "MANAGER" && req.user.employeeId) {
+          const directReport = await prisma.employee.findFirst({
+            where: { id: targetEmployeeId, managerId: req.user.employeeId },
+            select: { id: true },
+          });
+          if (!directReport) {
+            throw new ApiError(403, "You can only view attendance summary for yourself or your direct reports");
+          }
+        } else {
+          throw new ApiError(403, "You can only view your own attendance summary");
+        }
+      } else {
+        targetEmployeeId = req.user.employeeId ?? undefined;
+      }
+
+      if (!targetEmployeeId) {
+        throw new ApiError(400, "Employee profile not linked to user");
+      }
+    }
+
+    const records = await prisma.attendanceRecord.findMany({
+      where: {
+        ...(targetEmployeeId ? { employeeId: targetEmployeeId } : {}),
+        date: { startsWith: requestedMonth },
+      },
+      include: {
+        punches: includeFullLogs ? { orderBy: { time: "asc" } } : false,
+        employee: {
+          select: {
+            id: true,
+            employeeCode: true,
+            firstName: true,
+            lastName: true,
+          },
+        },
+      },
+      orderBy: { date: "desc" },
+    });
+
+    const summary = records.reduce(
+      (acc, rec) => {
+        acc.totalDays += 1;
+        acc.totalWorkingHours = Number((acc.totalWorkingHours + rec.workingHours).toFixed(2));
+        if (rec.status === "PRESENT") acc.presentDays += 1;
+        else if (rec.status === "ABSENT") acc.absentDays += 1;
+        else if (rec.status === "HALF_DAY") acc.halfDays += 1;
+        else if (rec.status === "LATE") acc.lateDays += 1;
+        else if (rec.status === "LEAVE") acc.leaveDays += 1;
+        return acc;
+      },
+      {
+        month: requestedMonth,
+        isCurrentMonth,
+        includeFullLogs,
+        totalDays: 0,
+        presentDays: 0,
+        absentDays: 0,
+        halfDays: 0,
+        lateDays: 0,
+        leaveDays: 0,
+        totalWorkingHours: 0,
+      }
+    );
+
+    const formattedRecords = records.map((rec) => ({
+      id: rec.id,
+      employeeId: rec.employeeId,
+      employee: rec.employee,
+      date: rec.date,
+      shiftId: rec.shiftId,
+      firstIn: rec.firstIn,
+      lastOut: rec.lastOut,
+      workingHours: rec.workingHours,
+      lateMinutes: rec.lateMinutes,
+      status: rec.status,
+      regularizationId: rec.regularizationId,
+      punches: includeFullLogs ? rec.punches : [],
+    }));
+
+    res.json({
+      success: true,
+      data: {
+        summary,
+        records: formattedRecords,
+      },
+    });
+  })
+);
+
+// --- LIST REGULARIZATIONS (Pending until reporting manager / HR Admin approves) ---
+attendanceRouter.get(
+  "/regularizations",
+  asyncHandler(async (req: Request, res: Response) => {
+    if (!req.user) {
+      throw new ApiError(401, "Authentication required");
+    }
+
+    const isAdmin = ["SUPER_ADMIN", "HR_ADMIN"].includes(req.user.role);
+    const status = typeof req.query.status === "string" ? req.query.status.trim() : undefined;
+    const month = typeof req.query.month === "string" ? req.query.month.trim() : undefined;
+    const employeeId = typeof req.query.employeeId === "string" ? req.query.employeeId.trim() : undefined;
+
+    const where: Record<string, unknown> = {};
+    if (status) where.status = status;
+    if (month) where.date = { startsWith: month };
+
+    if (isAdmin) {
+      if (employeeId) where.employeeId = employeeId;
+    } else if (req.user.role === "MANAGER" && req.user.employeeId) {
+      const team = await prisma.employee.findMany({
+        where: { managerId: req.user.employeeId },
+        select: { id: true },
+      });
+      const allowedIds = [req.user.employeeId, ...team.map((e) => e.id)];
+      if (employeeId) {
+        if (!allowedIds.includes(employeeId)) {
+          throw new ApiError(403, "You can only view regularizations for yourself or your direct reports");
+        }
+        where.employeeId = employeeId;
+      } else {
+        where.employeeId = { in: allowedIds };
+      }
+    } else {
+      if (!req.user.employeeId) {
+        throw new ApiError(400, "Employee profile not linked to user");
+      }
+      where.employeeId = req.user.employeeId;
+    }
+
+    const regularizations = await prisma.attendanceRegularization.findMany({
+      where,
+      include: {
+        employee: {
+          select: {
+            id: true,
+            employeeCode: true,
+            firstName: true,
+            lastName: true,
+            managerId: true,
+          },
+        },
+      },
+      orderBy: { appliedDate: "desc" },
+    });
+
+    res.json({
+      success: true,
+      data: regularizations,
     });
   })
 );
