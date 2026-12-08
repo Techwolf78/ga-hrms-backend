@@ -156,6 +156,31 @@ leavesRouter.post(
       throw new ApiError(404, "Leave type not found");
     }
 
+    // Prevent duplicate/overlapping leave applications (allow opposite half-day session; allow re-apply if rejected)
+    const overlappingLeaves = await prisma.leaveRequest.findMany({
+      where: {
+        employeeId,
+        status: { in: ["PENDING", "APPROVED"] },
+        fromDate: { lte: body.toDate },
+        toDate: { gte: body.fromDate },
+      },
+      select: {
+        id: true,
+        isHalfDay: true,
+        halfDaySession: true,
+        status: true,
+      },
+    });
+
+    for (const existing of overlappingLeaves) {
+      if (!existing.isHalfDay || !body.isHalfDay) {
+        throw new ApiError(409, "You already have a pending or approved leave for this date");
+      }
+      if (!existing.halfDaySession || !body.halfDaySession || existing.halfDaySession === body.halfDaySession) {
+        throw new ApiError(409, "You already have a pending or approved half-day leave for this session");
+      }
+    }
+
     const validation = await validateGryphonLeaveApplication({
       employeeId,
       leaveTypeId: body.leaveTypeId,
