@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const createEmployeeSchema = z.object({
   employeeCode: z.string().min(1).optional(),
+  salutation: z.string().nullable().optional(),
   firstName: z.string().min(1),
   middleName: z.string().nullable().optional(),
   lastName: z.string().min(1),
@@ -9,7 +10,7 @@ export const createEmployeeSchema = z.object({
   personalEmail: z.string().email().nullable().optional().or(z.literal("")),
   phone: z.string().min(4),
   alternatePhone: z.string().nullable().optional(),
-  gender: z.enum(["MALE", "FEMALE", "OTHER"]).default("MALE"),
+  gender: z.string().nullable().optional().default("MALE"),
   dob: z.string().default("1995-01-01"),
   avatar: z.string().nullable().optional(),
   departmentId: z.string().min(1),
