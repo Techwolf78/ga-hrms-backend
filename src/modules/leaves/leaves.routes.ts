@@ -6,6 +6,7 @@ import { validate } from "../../middleware/validate";
 import { ApiError } from "../../utils/apiError";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { recordAuditLog } from "../../utils/audit";
+import { validateGryphonLeaveApplication } from "./leaves.rules";
 import {
   createHolidaySchema,
   createLeaveRequestSchema,
@@ -153,6 +154,19 @@ leavesRouter.post(
     const leaveType = await prisma.leaveType.findUnique({ where: { id: body.leaveTypeId } });
     if (!leaveType) {
       throw new ApiError(404, "Leave type not found");
+    }
+
+    const validation = await validateGryphonLeaveApplication({
+      employeeId,
+      leaveTypeId: body.leaveTypeId,
+      fromDate: body.fromDate,
+      toDate: body.toDate,
+      daysCount: body.days,
+      reason: body.reason,
+      attachmentUrl: body.attachmentUrl,
+    });
+    if (!validation.valid) {
+      throw new ApiError(400, validation.error || "Leave application violates company policy");
     }
 
     const created = await prisma.$transaction(async (tx) => {
