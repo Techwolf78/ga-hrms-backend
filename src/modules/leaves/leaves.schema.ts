@@ -14,10 +14,15 @@ export const updateLeaveTypeSchema = z.object({
 export const createHolidaySchema = z.object({
   name: z.string().min(1),
   date: z.string().min(8),
-  day: z.string().min(1),
+  day: z.string().min(1).optional(),
+  year: z.number().int().optional(),
   isOptional: z.boolean().default(false),
+  status: z.enum(["DRAFT", "PUBLISHED"]).default("PUBLISHED"),
   branchIds: z.array(z.string()).optional(),
+  applicableBranchIds: z.array(z.string()).optional(),
 });
+
+export const updateHolidaySchema = createHolidaySchema.partial();
 
 export const createLeaveRequestSchema = z.object({
   employeeId: z.string().min(1).optional(),

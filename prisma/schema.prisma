@@ -514,8 +514,14 @@ model Holiday {
   name       String
   date       String
   day        String
+  year       Int?
   isOptional Boolean  @default(false)
+  status     String   @default("PUBLISHED")
   branches   Branch[]
+  createdBy  String?
+  updatedBy  String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 }
 
 // ----------------------------------------------------
