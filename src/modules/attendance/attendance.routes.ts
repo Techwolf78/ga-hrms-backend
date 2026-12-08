@@ -535,3 +535,49 @@ attendanceRouter.post(
   })
 );
 
+// Recalculate status & lateMinutes for all existing attendance records using Gryphon Academy rules
+attendanceRouter.post(
+  "/recalculate",
+  requirePermission("employees:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const records = await prisma.attendanceRecord.findMany({
+      where: { firstIn: { not: null } },
+      orderBy: { date: "asc" },
+    });
+
+    let updatedCount = 0;
+    for (const rec of records) {
+      if (!rec.firstIn) continue;
+      const evaluated = await evaluateGryphonAttendance({
+        employeeId: rec.employeeId,
+        date: rec.date,
+        firstIn: rec.firstIn,
+      });
+
+      if (rec.status !== evaluated.status || rec.lateMinutes !== evaluated.lateMinutes) {
+        await prisma.attendanceRecord.update({
+          where: { id: rec.id },
+          data: {
+            status: evaluated.status,
+            lateMinutes: evaluated.lateMinutes,
+          },
+        });
+        updatedCount++;
+      }
+    }
+
+    await recordAuditLog({
+      req,
+      action: "Recalculate Attendance Status",
+      module: "Attendance",
+      recordId: "BULK_RECALCULATE",
+      details: `Recalculated ${records.length} records; updated ${updatedCount} records.`,
+    });
+
+    res.json({
+      success: true,
+      data: { totalChecked: records.length, updatedCount },
+    });
+  })
+);
+
