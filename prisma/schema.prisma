@@ -287,6 +287,7 @@ model Designation {
 model Employee {
   id                       String           @id @default(cuid())
   employeeCode             String           @unique
+  salutation               String?
   firstName                String
   middleName               String?
   lastName                 String
