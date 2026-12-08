@@ -63,6 +63,113 @@ export function checkSandwichLeave(fromDate: string, toDate: string): {
 }
 
 /**
+ * Calculates accrued CL, SL, and EL for an employee as of a given date:
+ * - CL: 1 CL deposited after every 45 days (i.e. on day 46, 91, ...), max 8/year
+ * - SL: 4 on Jan 1 + 4 on Jul 1 (if joined on/after Jul 1, only 4 for H2)
+ * - EL: 1 EL on the 1st of every month, max 12/year
+ */
+export function calculateEmployeeLeaveAccrual(
+  joiningDate: string,
+  asOfDate: Date = new Date()
+): { CL: number; SL: number; EL: number } {
+  const join = new Date(joiningDate);
+  if (Number.isNaN(join.getTime())) {
+    return { CL: 0, SL: 0, EL: 0 };
+  }
+
+  const year = asOfDate.getFullYear();
+  const month = asOfDate.getMonth() + 1; // 1..12
+
+  // 1. CL: 1 CL after every 45 days (46th day = 1 CL)
+  const diffDays = Math.floor((asOfDate.getTime() - join.getTime()) / (1000 * 60 * 60 * 24));
+  const cl = diffDays >= 45 ? Math.min(GRYPHON_LEAVE_POLICY.ANNUAL_ENTITLEMENT.CL, Math.floor(diffDays / 45)) : 0;
+
+  // 2. SL: 4 in Jan (H1) + 4 after Jul 1 (H2)
+  const jul1 = new Date(year, 6, 1); // July 1 of current year
+  let sl = 0;
+  if (join < jul1) {
+    sl = month >= 7 ? 8 : 4;
+  } else if (join <= asOfDate && month >= 7) {
+    sl = 4;
+  }
+
+  // 3. EL: 1 EL on the 1st of every month in the current year
+  let el = 0;
+  for (let m = 1; m <= month; m++) {
+    const firstOfMonth = new Date(year, m - 1, 1);
+    if (join <= firstOfMonth && firstOfMonth <= asOfDate) {
+      el += 1;
+    }
+  }
+  el = Math.min(GRYPHON_LEAVE_POLICY.ANNUAL_ENTITLEMENT.EL, el);
+
+  return { CL: cl, SL: sl, EL: el };
+}
+
+/**
+ * Syncs CL, SL, and EL LeaveBalance records for an employee based on accrual rules.
+ */
+export async function syncEmployeeLeaveBalances(employeeId: string, asOfDate: Date = new Date()) {
+  const employee = await prisma.employee.findUnique({
+    where: { id: employeeId },
+    select: { id: true, joiningDate: true },
+  });
+  if (!employee?.joiningDate) return null;
+
+  const accrued = calculateEmployeeLeaveAccrual(employee.joiningDate, asOfDate);
+  const leaveTypes = await prisma.leaveType.findMany({
+    where: { code: { in: ["CL", "SL", "EL"] } },
+  });
+
+  for (const lt of leaveTypes) {
+    const code = lt.code.toUpperCase() as "CL" | "SL" | "EL";
+    const allocated = accrued[code] ?? 0;
+
+    const existing = await prisma.leaveBalance.findUnique({
+      where: { employeeId_leaveTypeId: { employeeId, leaveTypeId: lt.id } },
+    });
+
+    if (existing) {
+      const available = Math.max(0, allocated - existing.used - existing.pending);
+      await prisma.leaveBalance.update({
+        where: { id: existing.id },
+        data: { allocated, available },
+      });
+    } else {
+      await prisma.leaveBalance.create({
+        data: {
+          employeeId,
+          leaveTypeId: lt.id,
+          allocated,
+          used: 0,
+          pending: 0,
+          available: allocated,
+        },
+      });
+    }
+  }
+
+  return accrued;
+}
+
+/**
+ * Syncs CL, SL, and EL balances for all active/probation/notice-period employees.
+ */
+export async function syncAllEmployeesLeaveBalances(asOfDate: Date = new Date()): Promise<number> {
+  const employees = await prisma.employee.findMany({
+    where: { status: { in: ["ACTIVE", "PROBATION", "NOTICE_PERIOD"] } },
+    select: { id: true },
+  });
+
+  let syncedCount = 0;
+  for (const emp of employees) {
+    const result = await syncEmployeeLeaveBalances(emp.id, asOfDate);
+    if (result) syncedCount++;
+  }
+  return syncedCount;
+}
+
+/**
  * Validates a leave application against Gryphon Academy Leave Rules.
  */
 export async function validateGryphonLeaveApplication(params: {
