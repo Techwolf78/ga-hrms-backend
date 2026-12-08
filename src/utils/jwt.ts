@@ -9,9 +9,12 @@ export interface JwtPayload {
   employeeId?: string | null;
 }
 
-export function signToken(payload: JwtPayload): string {
+export function signToken(
+  payload: JwtPayload,
+  expiresIn?: SignOptions["expiresIn"]
+): string {
   const options: SignOptions = {
-    expiresIn: env.JWT_EXPIRES_IN as SignOptions["expiresIn"],
+    expiresIn: expiresIn ?? (env.JWT_EXPIRES_IN as SignOptions["expiresIn"]),
   };
   return jwt.sign(payload, env.JWT_SECRET, options);
 }

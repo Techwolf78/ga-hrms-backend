@@ -1,4 +1,5 @@
 import { Router, Request, Response } from "express";
+import rateLimit from "express-rate-limit";
 import { prisma } from "../../config/prisma";
 import { authenticate, requirePermission } from "../../middleware/auth";
 import { validate } from "../../middleware/validate";
@@ -17,11 +18,25 @@ import {
 
 export const authRouter = Router();
 
-authRouter.post("/login", validate({ body: loginSchema }), asyncHandler(async (req: Request, res: Response) => {
-  const { email, password } = req.body;
+const MAX_FAILED_ATTEMPTS = 5;
+const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
+
+const loginRateLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many login attempts from this IP. Please try again in a minute.",
+  },
+});
+
+authRouter.post("/login", loginRateLimiter, validate({ body: loginSchema }), asyncHandler(async (req: Request, res: Response) => {
+  const { email, password, rememberMe } = req.body;
 
   const user = await prisma.user.findUnique({
-    where: { email: email.toLowerCase() },
+    where: { email: email.trim().toLowerCase() },
     include: {
       employee: {
         include: {
@@ -36,22 +51,59 @@ authRouter.post("/login", validate({ body: loginSchema }), asyncHandler(async (r
     throw new ApiError(401, "Invalid email or password");
   }
 
+  if (user.lockedUntil && user.lockedUntil > new Date()) {
+    const remainingMinutes = Math.max(
+      1,
+      Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000)
+    );
+    throw new ApiError(
+      423,
+      `Account temporarily locked for ${remainingMinutes} minute(s) due to multiple failed attempts. Reset password or try again later.`
+    );
+  }
+
   const valid = await verifyPassword(password, user.passwordHash);
   if (!valid) {
+    const nextAttempts = (user.failedLoginAttempts ?? 0) + 1;
+    if (nextAttempts >= MAX_FAILED_ATTEMPTS) {
+      await prisma.user.update({
+        where: { id: user.id },
+        data: {
+          failedLoginAttempts: nextAttempts,
+          lockedUntil: new Date(Date.now() + LOCKOUT_DURATION_MS),
+        },
+      });
+      throw new ApiError(
+        423,
+        "Account temporarily locked for 15 minutes due to multiple failed attempts. Reset password or try again later."
+      );
+    }
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { failedLoginAttempts: nextAttempts },
+    });
     throw new ApiError(401, "Invalid email or password");
   }
 
   await prisma.user.update({
     where: { id: user.id },
-    data: { lastLoginAt: new Date() },
+    data: {
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+      lastLoginAt: new Date(),
+    },
   });
 
-  const token = signToken({
-    userId: user.id,
-    email: user.email,
-    role: user.role,
-    employeeId: user.employeeId,
-  });
+  const token = signToken(
+    {
+      userId: user.id,
+      email: user.email,
+      role: user.role,
+      employeeId: user.employeeId,
+    },
+    rememberMe ? "30d" : "8h"
+  );
 
   res.json({
     success: true,
