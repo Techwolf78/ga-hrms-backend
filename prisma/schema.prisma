@@ -442,17 +442,20 @@ model PunchLog {
 }
 
 model AttendanceRegularization {
-  id               String           @id @default(cuid())
+  id               String            @id @default(cuid())
   employeeId       String
-  employee         Employee         @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  employee         Employee          @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   date             String
   missingPunchType MissingPunchType
   requestedTime    String
   reason           String
-  status           RequestStatus    @default(PENDING)
+  status           RequestStatus     @default(PENDING)
   approvedBy       String?
   appliedDate      String
   comments         String?
+  originalFirstIn  String?
+  originalLastOut  String?
+  originalStatus   AttendanceStatus?
 }
 
 // ----------------------------------------------------
