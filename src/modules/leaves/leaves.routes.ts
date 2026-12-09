@@ -311,6 +311,56 @@ leavesRouter.delete(
   })
 );
 
+// --- YEAR-END EL CARRY FORWARD (2027 POLICY) ---
+leavesRouter.post(
+  "/carry-forward",
+  requirePermission("org:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const elType = await prisma.leaveType.findFirst({ where: { code: "EL" } });
+    if (!elType) {
+      throw new ApiError(404, "Earned Leave (EL) type not found.");
+    }
+
+    const balances = await prisma.leaveBalance.findMany({
+      where: { leaveTypeId: elType.id },
+      include: { employee: true },
+    });
+
+    const targetYear = new Date().getFullYear();
+    let updatedCount = 0;
+
+    for (const bal of balances) {
+      const joinDate = new Date(bal.employee.joiningDate);
+      const joinedAfterJune =
+        !Number.isNaN(joinDate.getTime()) &&
+        joinDate.getFullYear() === targetYear &&
+        joinDate.getMonth() >= 6; // July (6) or later
+
+      const maxCarry = joinedAfterJune ? 3 : 9;
+      const cappedBalance = Math.min(bal.available, joinedAfterJune ? 6 : 12);
+      const carried = cappedBalance < 10 ? cappedBalance : Math.min(cappedBalance, maxCarry);
+
+      await prisma.leaveBalance.update({
+        where: { id: bal.id },
+        data: {
+          available: carried,
+        },
+      });
+      updatedCount++;
+    }
+
+    await recordAuditLog({
+      req,
+      action: "EL Year-End Carry Forward",
+      module: "Leaves",
+      recordId: elType.id,
+      details: `Processed EL carry-forward for ${updatedCount} employee(s) under 2027 policy.`,
+    });
+
+    res.json({ success: true, data: { processed: updatedCount } });
+  })
+);
+
 // --- LEAVE REQUESTS ---
 leavesRouter.post(
   "/requests",

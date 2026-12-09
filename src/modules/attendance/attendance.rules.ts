@@ -12,7 +12,7 @@ export interface EvaluatedAttendance {
 /**
  * Returns true if the given YYYY-MM-DD date is a scheduled weekly off:
  * - Every Sunday
- * - 4th Saturday of the calendar month
+ * - Last Saturday of the calendar month
  */
 export function isScheduledWeeklyOff(dateStr: string): boolean {
   const [y, m, d] = dateStr.split("-").map(Number);
@@ -20,7 +20,10 @@ export function isScheduledWeeklyOff(dateStr: string): boolean {
   const dt = new Date(y, m - 1, d);
   const day = dt.getDay(); // 0 = Sun, 6 = Sat
   if (day === 0) return true;
-  if (day === 6 && Math.ceil(d / 7) === 4) return true;
+  if (day === 6) {
+    const daysInMonth = new Date(y, m, 0).getDate();
+    return d + 7 > daysInMonth;
+  }
   return false;
 }
 

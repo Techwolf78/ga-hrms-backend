@@ -329,9 +329,10 @@ async function main() {
   }
 
   const defaultLeaveTypes = seedBundle?.leaveTypes ?? [
-    { id: "lt-cl", code: "CL", name: "Casual Leave", annualQuota: 12, monthlyAccrual: 1, carryForwardMax: 0, isEncashable: false, isPaid: true, color: "#3b82f6" },
-    { id: "lt-sl", code: "SL", name: "Sick Leave", annualQuota: 12, monthlyAccrual: 1, carryForwardMax: 0, isEncashable: false, isPaid: true, color: "#ef4444" },
-    { id: "lt-pl", code: "PL", name: "Privilege / Earned Leave", annualQuota: 18, monthlyAccrual: 1.5, carryForwardMax: 30, isEncashable: true, isPaid: true, color: "#10b981" },
+    { id: "lt-cl", code: "CL", name: "Casual Leave", annualQuota: 8, monthlyAccrual: 0.67, carryForwardMax: 0, isEncashable: false, isPaid: true, color: "#3b82f6" },
+    { id: "lt-sl", code: "SL", name: "Sick Leave", annualQuota: 8, monthlyAccrual: 0.67, carryForwardMax: 0, isEncashable: false, isPaid: true, color: "#ef4444" },
+    { id: "lt-el", code: "EL", name: "Earned Leave", annualQuota: 12, monthlyAccrual: 1, carryForwardMax: 9, isEncashable: false, isPaid: true, color: "#10b981" },
+    { id: "lt-lwp", code: "LWP", name: "Loss of Pay (Unpaid)", annualQuota: 0, monthlyAccrual: 0, carryForwardMax: 0, isEncashable: false, isPaid: false, color: "#64748b" },
   ];
   for (const lt of defaultLeaveTypes) {
     await prisma.leaveType.upsert({
