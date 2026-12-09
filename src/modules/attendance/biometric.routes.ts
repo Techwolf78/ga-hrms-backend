@@ -111,6 +111,7 @@ biometricRouter.post(
       await prisma.punchLog.create({
         data: {
           attendanceRecordId: record.id,
+          date: parsedDt.date,
           time: parsedDt.time,
           type: rawStatus as PunchType,
           source: PunchSource.BIOMETRIC_DEVICE,
