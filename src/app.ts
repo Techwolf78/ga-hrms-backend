@@ -16,6 +16,7 @@ import { payrollRouter } from "./modules/payroll/payroll.routes";
 import { appraisalsRouter } from "./modules/appraisals/appraisals.routes";
 import { reportsRouter } from "./modules/reports/reports.routes";
 import { systemRouter } from "./modules/system/system.routes";
+import { outlookRouter } from "./modules/integrations/outlook.routes";
 import { asyncHandler } from "./utils/asyncHandler";
 
 export const app = express();
@@ -48,6 +49,7 @@ app.use("/api/payroll", payrollRouter);
 app.use("/api/appraisals", appraisalsRouter);
 app.use("/api/reports", reportsRouter);
 app.use("/api/system", systemRouter);
+app.use("/api/integrations/outlook", outlookRouter);
 app.use("/rest_api", biometricRouter);
 
 app.use((_req, res) => {

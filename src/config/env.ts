@@ -5,6 +5,7 @@ const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(4000),
   CORS_ORIGIN: z.string().default("http://localhost:5173"),
+  APP_URL: z.string().optional().default(""),
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
   JWT_SECRET: z.string().min(16, "JWT_SECRET must be at least 16 characters"),
   JWT_EXPIRES_IN: z.string().default("7d"),
@@ -17,7 +18,12 @@ const envSchema = z.object({
   SMTP_PORT: z.coerce.number().int().positive().default(587),
   SMTP_USER: z.string().optional().default(""),
   SMTP_PASS: z.string().optional().default(""),
-  EMAIL_FROM: z.string().optional().default("GA-HRMS <hrms@grypgoancnamdiy.co.in>"),
+  EMAIL_FROM: z.string().optional().default("GA-HRMS <hrms@gryphonacademy.co.in>"),
+  EMAIL_DEV_PREVIEW: z.string().optional().default("false"),
+  AZURE_CLIENT_ID: z.string().optional().default(""),
+  AZURE_CLIENT_SECRET: z.string().optional().default(""),
+  AZURE_TENANT_ID: z.string().optional().default("common"),
+  AZURE_REDIRECT_URI: z.string().optional().default(""),
 });
 
 const parsed = envSchema.safeParse(process.env);

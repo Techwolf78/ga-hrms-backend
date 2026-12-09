@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { DocumentCategory, EmploymentStatus, Prisma } from "@prisma/client";
+import { env } from "../../config/env";
 import { prisma } from "../../config/prisma";
 import { hasPermission } from "../../config/permissions";
 import { authenticate, requirePermission } from "../../middleware/auth";
@@ -7,7 +8,13 @@ import { validate } from "../../middleware/validate";
 import { ApiError } from "../../utils/apiError";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { recordAuditLog } from "../../utils/audit";
+import { EmailDeliveryResult, sendOnboardingInviteEmail } from "../../utils/email";
 import { hashPassword } from "../../utils/password";
+import {
+  generateNextCandidateCode,
+  generateNextOfficialCode,
+  isCandidateCode,
+} from "./employeeCode";
 import {
   createDocumentSchema,
   createEmployeeSchema,
@@ -65,21 +72,6 @@ function computeSalaryBreakdown(monthlyCtc: number) {
     tdsMonthly,
     otherDeductions: 0,
   };
-}
-
-async function generateNextEmployeeCode(): Promise<string> {
-  const existing = await prisma.employee.findMany({
-    select: { employeeCode: true },
-  });
-  let maxNum = 1000;
-  for (const row of existing) {
-    const match = /^EMP-(\d+)$/i.exec(row.employeeCode);
-    if (match) {
-      const n = Number(match[1]);
-      if (n > maxNum) maxNum = n;
-    }
-  }
-  return `EMP-${maxNum + 1}`;
 }
 
 async function validateManagerNoCycle(employeeId: string, newManagerId: string): Promise<void> {
@@ -246,14 +238,20 @@ employeesRouter.post(
       shiftId = defaultShift.id;
     }
 
-    const employeeCode = payload.employeeCode?.trim() || (await generateNextEmployeeCode());
+    const isImmediateVerified =
+      payload.onboardingCompleted === true || payload.onboardingStatus === "VERIFIED";
     const tempPassword = payload.temporaryPassword || "Password@123";
     const passwordHash = await hashPassword(tempPassword);
 
     const created = await prisma.$transaction(async (tx) => {
+      const employeeCode =
+        payload.employeeCode?.trim() ||
+        (isImmediateVerified
+          ? await generateNextOfficialCode(tx)
+          : await generateNextCandidateCode(tx));
+
       const emp = await tx.employee.create({
         data: {
-          id: employeeCode,
           employeeCode,
           firstName: payload.firstName,
           middleName: payload.middleName ?? null,
@@ -280,7 +278,35 @@ employeesRouter.post(
           shiftId,
           monthlyCtc: payload.monthlyCtc,
           annualCtc: payload.annualCtc || payload.monthlyCtc * 12,
-          onboardingStatus: payload.onboardingStatus ?? "INVITED",
+          performanceBonusAmount: payload.performanceBonusAmount ?? null,
+          performanceBonusFrequency: payload.performanceBonusFrequency || null,
+          bloodGroup: payload.bloodGroup || null,
+          maritalStatus: payload.maritalStatus || null,
+          nationality: payload.nationality || null,
+          presentAddress: payload.presentAddress || null,
+          permanentAddress: payload.permanentAddress || null,
+          presentCity: payload.presentCity || null,
+          permanentCity: payload.permanentCity || null,
+          presentState: payload.presentState || null,
+          permanentState: payload.permanentState || null,
+          presentPincode: payload.presentPincode || null,
+          permanentPincode: payload.permanentPincode || null,
+          emergencyContactName: payload.emergencyContactName || null,
+          emergencyContactRelation: payload.emergencyContactRelation || null,
+          emergencyContactPhone: payload.emergencyContactPhone || null,
+          pan: payload.pan || null,
+          aadhaar: payload.aadhaar || null,
+          uan: payload.uan || null,
+          esicNumber: payload.esicNumber || null,
+          bankName: payload.bankName || null,
+          accountNumber: payload.accountNumber || null,
+          ifscCode: payload.ifscCode || null,
+          accountHolderName: payload.accountHolderName || null,
+          nomineeName: payload.nomineeName || null,
+          nomineeRelationship: payload.nomineeRelationship || null,
+          onboardingCompleted: Boolean(payload.onboardingCompleted),
+          onboardingStatus:
+            payload.onboardingStatus ?? (isImmediateVerified ? "VERIFIED" : "INVITED"),
         },
       });
 
@@ -324,12 +350,43 @@ employeesRouter.post(
       return emp;
     });
 
+    const shouldSendInviteEmail =
+      payload.sendInviteEmail !== undefined ? payload.sendInviteEmail : !isImmediateVerified;
+
+    let emailDelivery: EmailDeliveryResult | undefined;
+    if (shouldSendInviteEmail) {
+      const recipient = created.personalEmail || created.email;
+      const [dept, desig] = await Promise.all([
+        prisma.department.findUnique({ where: { id: created.departmentId }, select: { name: true } }),
+        prisma.designation.findUnique({ where: { id: created.designationId }, select: { title: true } }),
+      ]);
+      const baseOrigin =
+        env.APP_URL ||
+        req.get("origin") ||
+        env.CORS_ORIGIN.split(",")[0]?.trim() ||
+        "http://localhost:5173";
+      const portalUrl = `${baseOrigin.replace(/\/+$/, "")}${isImmediateVerified ? "/login" : "/onboarding"}`;
+
+      emailDelivery = await sendOnboardingInviteEmail({
+        to: recipient,
+        candidateName: `${created.firstName} ${created.lastName}`.trim(),
+        employeeCode: created.employeeCode,
+        workEmail: created.email,
+        tempPassword,
+        portalUrl,
+        designation: desig?.title,
+        department: dept?.name,
+        joiningDate: created.joiningDate,
+        isPreboardingInvite: !isImmediateVerified,
+      });
+    }
+
     await recordAuditLog({
       req,
       action: "Employee Created & Login Provisioned",
       module: "Employees",
       recordId: created.id,
-      details: `Created ${created.firstName} ${created.lastName} (${created.employeeCode}) with linked login ${created.email}`,
+      details: `Created ${created.firstName} ${created.lastName} (${created.employeeCode}) with linked login ${created.email}${emailDelivery?.sent ? ` — invite email sent to ${emailDelivery.recipient}` : ""}`,
     });
 
     res.status(201).json({
@@ -337,6 +394,7 @@ employeesRouter.post(
       data: {
         employee: created,
         loginProvisioned: true,
+        emailDelivery,
       },
     });
   })
@@ -372,9 +430,23 @@ employeesRouter.patch(
       await validateManagerNoCycle(id, req.body.managerId);
     }
 
-    const updated = await prisma.employee.update({
-      where: { id },
-      data,
+    const shouldPromoteToOfficialCode =
+      isHrOrAdmin &&
+      isCandidateCode(existing.employeeCode) &&
+      (req.body.onboardingStatus === "VERIFIED" || req.body.onboardingCompleted === true);
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const promotedCode = shouldPromoteToOfficialCode
+        ? await generateNextOfficialCode(tx)
+        : undefined;
+
+      return tx.employee.update({
+        where: { id },
+        data: {
+          ...data,
+          ...(promotedCode ? { employeeCode: promotedCode } : {}),
+        },
+      });
     });
 
     if (isHrOrAdmin && typeof req.body.monthlyCtc === "number" && req.body.monthlyCtc > 0) {

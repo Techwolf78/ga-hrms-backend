@@ -17,10 +17,15 @@ export const changePasswordSchema = z.object({
   newPassword: z.string().min(8),
 });
 
-export const adminResetPasswordSchema = z.object({
-  userId: z.string().min(1),
-  newPassword: z.string().min(8),
-});
+export const adminResetPasswordSchema = z
+  .object({
+    userId: z.string().min(1).optional(),
+    employeeId: z.string().min(1).optional(),
+    newPassword: z.string().min(8),
+  })
+  .refine((data) => Boolean(data.userId || data.employeeId), {
+    message: "Either userId or employeeId is required",
+  });
 
 export const updateUserRoleSchema = z.object({
   role: z.enum(["SUPER_ADMIN", "HR_ADMIN", "MANAGER", "EMPLOYEE"]),

@@ -7,6 +7,7 @@ import { validate } from "../../middleware/validate";
 import { ApiError } from "../../utils/apiError";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { recordAuditLog } from "../../utils/audit";
+import { generateNextOfficialCode, isCandidateCode } from "../employees/employeeCode";
 import {
   reviewDossierSchema,
   saveDossierDraftSchema,
@@ -329,37 +330,68 @@ onboardingRouter.post(
     }
 
     const now = new Date();
-    const updated = await prisma.candidateDossier.update({
-      where: { id: existing.id },
-      data: {
-        status: decision,
-        reviewNotes: reviewNotes ?? null,
-        reviewedAt: now,
-        reviewedBy: req.user?.email || "HR Admin",
-        approvedAt: decision === "APPROVED" ? now : null,
-      },
-    });
+    const result = await prisma.$transaction(async (tx) => {
+      const updated = await tx.candidateDossier.update({
+        where: { id: existing.id },
+        data: {
+          status: decision,
+          reviewNotes: reviewNotes ?? null,
+          reviewedAt: now,
+          reviewedBy: req.user?.email || "HR Admin",
+          approvedAt: decision === "APPROVED" ? now : null,
+        },
+      });
 
-    const syncedFormData = (existing.formData as Record<string, any>) || {};
-    await prisma.employee.update({
-      where: { id: employeeId },
-      data: {
-        ...(decision === "APPROVED" ? buildEmployeeOnboardingSyncData(syncedFormData) : {}),
-        onboardingCompleted: decision === "APPROVED",
-        onboardingStatus: decision === "APPROVED" ? "VERIFIED" : "IN_PROGRESS",
-        ...(decision === "APPROVED" ? { status: "ACTIVE" } : {}),
-        ...(decision === "REJECTED" ? { status: "TERMINATED" } : {}),
-      },
+      const currentEmp = await tx.employee.findUnique({
+        where: { id: employeeId },
+        select: { employeeCode: true },
+      });
+
+      const promotedEmployeeCode =
+        decision === "APPROVED" && isCandidateCode(currentEmp?.employeeCode)
+          ? await generateNextOfficialCode(tx)
+          : undefined;
+
+      const syncedFormData = (existing.formData as Record<string, any>) || {};
+      const updatedEmp = await tx.employee.update({
+        where: { id: employeeId },
+        data: {
+          ...(decision === "APPROVED" ? buildEmployeeOnboardingSyncData(syncedFormData) : {}),
+          ...(promotedEmployeeCode ? { employeeCode: promotedEmployeeCode } : {}),
+          onboardingCompleted: decision === "APPROVED",
+          onboardingStatus: decision === "APPROVED" ? "VERIFIED" : "IN_PROGRESS",
+          ...(decision === "APPROVED" ? { status: "ACTIVE" } : {}),
+          ...(decision === "REJECTED" ? { status: "TERMINATED" } : {}),
+        },
+        select: { employeeCode: true },
+      });
+
+      if (decision === "REJECTED") {
+        await tx.user.updateMany({
+          where: { employeeId },
+          data: { isActive: false },
+        });
+      }
+
+      return { updated, employeeCode: updatedEmp.employeeCode, promotedEmployeeCode };
     });
 
     await recordAuditLog({
       req,
       action: `Onboarding Dossier ${decision}`,
       module: "Onboarding",
-      recordId: updated.id,
-      details: `HR reviewed onboarding dossier for ${employeeId}: ${decision}`,
+      recordId: result.updated.id,
+      details: result.promotedEmployeeCode
+        ? `HR reviewed onboarding dossier for ${employeeId}: ${decision} (Assigned official ID ${result.promotedEmployeeCode})`
+        : `HR reviewed onboarding dossier for ${employeeId}: ${decision}`,
     });
 
-    res.json({ success: true, data: updated });
+    res.json({
+      success: true,
+      data: {
+        ...result.updated,
+        employeeCode: result.employeeCode,
+      },
+    });
   })
 );
