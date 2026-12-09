@@ -167,6 +167,7 @@ attendanceRouter.post(
             status,
             punches: {
               create: {
+                date: dateStr,
                 time: timeStr,
                 type: body.type,
                 source: body.source,
@@ -195,6 +196,7 @@ attendanceRouter.post(
           status: nextStatus,
           punches: {
             create: {
+              date: dateStr,
               time: timeStr,
               type: body.type,
               source: body.source,
@@ -245,6 +247,7 @@ attendanceRouter.post(
             status: "PRESENT",
             punches: {
               create: {
+                date: p.date,
                 time: p.time,
                 type: p.type,
                 source: "BIOMETRIC_DEVICE",
@@ -264,6 +267,7 @@ attendanceRouter.post(
             workingHours: computeWorkingHours(nextFirstIn, nextLastOut),
             punches: {
               create: {
+                date: p.date,
                 time: p.time,
                 type: p.type,
                 source: "BIOMETRIC_DEVICE",
@@ -522,6 +526,7 @@ attendanceRouter.post(
       await prisma.punchLog.createMany({
         data: sorted.map((p, idx) => ({
           attendanceRecordId: record.id,
+          date,
           time: p.time,
           type:
             p.attState?.toLowerCase().includes("out") || (sorted.length > 1 && idx === sorted.length - 1)

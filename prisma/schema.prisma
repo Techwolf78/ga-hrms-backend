@@ -437,11 +437,14 @@ model PunchLog {
   id                 String           @id @default(cuid())
   attendanceRecordId String
   attendanceRecord   AttendanceRecord @relation(fields: [attendanceRecordId], references: [id], onDelete: Cascade)
+  date               String?
   time               String
   type               PunchType
   source             PunchSource      @default(WEB)
   location           String?
   biometricSerial    Int?             @unique
+
+  @@index([date])
 }
 
 model AttendanceRegularization {
