@@ -822,3 +822,16 @@ model AuditLog {
   status    String
 }
 
+model OutlookConnection {
+  id           String   @id @default("default")
+  userId       String?
+  email        String
+  displayName  String?
+  accessToken  String
+  refreshToken String
+  expiresAt    DateTime
+  scope        String?
+  connectedAt  DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+

@@ -210,11 +210,28 @@ authRouter.post(
   requirePermission("auth:reset-password"),
   validate({ body: adminResetPasswordSchema }),
   asyncHandler(async (req: Request, res: Response) => {
-    const { userId, newPassword } = req.body as { userId: string; newPassword: string };
+    const { userId, employeeId, newPassword } = req.body as {
+      userId?: string;
+      employeeId?: string;
+      newPassword: string;
+    };
+
+    const targetUser = userId
+      ? await prisma.user.findUnique({ where: { id: userId }, select: { id: true } })
+      : await prisma.user.findUnique({ where: { employeeId: employeeId! }, select: { id: true } });
+
+    if (!targetUser) {
+      throw new ApiError(404, "No login account found for this employee");
+    }
+
     const passwordHash = await hashPassword(newPassword);
     const updated = await prisma.user.update({
-      where: { id: userId },
-      data: { passwordHash },
+      where: { id: targetUser.id },
+      data: {
+        passwordHash,
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+      },
       select: { id: true, email: true, name: true },
     });
 
