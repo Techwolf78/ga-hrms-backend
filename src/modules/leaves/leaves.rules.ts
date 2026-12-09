@@ -6,7 +6,7 @@ export const GRYPHON_LEAVE_POLICY = {
   POST_PROBATION_CREDIT: {
     CL: 2,
     EL: 3,
-    SL: 3.5,
+    SL: 4,
   },
   ANNUAL_ENTITLEMENT: {
     CL: 8, // 1 day every 45 days
@@ -14,7 +14,7 @@ export const GRYPHON_LEAVE_POLICY = {
     SL: 8, // 4 days on Jan 1, 4 days on Jul 1
   },
   EL_MAX_BALANCE: 12,
-  EL_MAX_CARRY_FORWARD: 10,
+  EL_MAX_CARRY_FORWARD: 9,
   EL_MAX_INSTANCES_PER_YEAR: 2,
   SL_MEDICAL_CERT_THRESHOLD_DAYS: 2,
 } as const;
@@ -53,8 +53,8 @@ export function checkSandwichLeave(fromDate: string, toDate: string): {
     if (isScheduledWeeklyOff(satStr)) {
       return {
         isSandwich: true,
-        extraDays: 2, // 4th Saturday + Sunday
-        note: "Sandwich Leave Policy applies: leave on Monday following 4th Saturday includes weekend off days.",
+        extraDays: 2, // Last Saturday + Sunday
+        note: "Sandwich Leave Policy applies: leave on Monday following Last Saturday Off includes weekend off days.",
       };
     }
   }
