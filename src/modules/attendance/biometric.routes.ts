@@ -92,21 +92,37 @@ biometricRouter.post(
       }
 
 
-      const record = await prisma.attendanceRecord.upsert({
-        where: {
-          employeeId_date: {
+      let record;
+      try {
+        record = await prisma.attendanceRecord.upsert({
+          where: {
+            employeeId_date: {
+              employeeId: emp.id,
+              date: parsedDt.date,
+            },
+          },
+          update: {},
+          create: {
             employeeId: emp.id,
             date: parsedDt.date,
+            shiftId: emp.shiftId,
+            status: AttendanceStatus.PRESENT,
           },
-        },
-        update: {},
-        create: {
-          employeeId: emp.id,
-          date: parsedDt.date,
-          shiftId: emp.shiftId,
-          status: AttendanceStatus.PRESENT,
-        },
-      });
+        });
+      } catch (err: any) {
+        if (err?.code === "P2002") {
+          record = await prisma.attendanceRecord.findUniqueOrThrow({
+            where: {
+              employeeId_date: {
+                employeeId: emp.id,
+                date: parsedDt.date,
+              },
+            },
+          });
+        } else {
+          throw err;
+        }
+      }
 
       await prisma.punchLog.create({
         data: {
