@@ -24,3 +24,10 @@ export const reviewDossierSchema = z.object({
   decision: z.enum(["APPROVED", "CHANGES_REQUESTED", "REJECTED"]),
   reviewNotes: z.string().optional(),
 });
+
+export const uploadDocumentFileSchema = z.object({
+  fileName: z.string().min(1).max(255),
+  mimeType: z.string().min(1).max(160),
+  sizeBytes: z.number().int().positive().max(8 * 1024 * 1024).optional(),
+  dataUrl: z.string().min(10),
+});

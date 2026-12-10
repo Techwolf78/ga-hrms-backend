@@ -835,3 +835,14 @@ model OutlookConnection {
   updatedAt    DateTime @updatedAt
 }
 
+model StoredFile {
+  id         String   @id @default(cuid())
+  employeeId String?
+  fileName   String
+  mimeType   String
+  sizeBytes  Int
+  dataBase64 String
+  r2Key      String?
+  createdAt  DateTime @default(now())
+}
+

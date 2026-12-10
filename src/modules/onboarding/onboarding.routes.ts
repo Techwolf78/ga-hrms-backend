@@ -1,5 +1,8 @@
+import fs from "node:fs";
+import path from "node:path";
 import { Router, Request, Response } from "express";
 import { DocumentCategory, Gender, Prisma } from "@prisma/client";
+import { env } from "../../config/env";
 import { prisma } from "../../config/prisma";
 import { hasPermission } from "../../config/permissions";
 import { authenticate, requirePermission } from "../../middleware/auth";
@@ -7,22 +10,244 @@ import { validate } from "../../middleware/validate";
 import { ApiError } from "../../utils/apiError";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { recordAuditLog } from "../../utils/audit";
+import {
+  sendOnboardingReviewEmail,
+  sendOnboardingSubmittedEmails,
+} from "../../utils/email";
+import {
+  readStoredOnboardingFile,
+  saveUploadedOnboardingFile,
+  verifyFileSignature,
+} from "../../utils/fileStorage";
+import { verifyToken } from "../../utils/jwt";
 import { generateNextOfficialCode, isCandidateCode } from "../employees/employeeCode";
 import {
   reviewDossierSchema,
   saveDossierDraftSchema,
   submitDossierSchema,
   updateOnboardingConfigSchema,
+  uploadDocumentFileSchema,
 } from "./onboarding.schema";
 
 export const onboardingRouter = Router();
+
+// Signed / bearer-authenticated file retrieval (before router-wide authenticate so <img> and <iframe> work seamlessly)
+onboardingRouter.get(
+  "/files/:fileId",
+  asyncHandler(async (req: Request, res: Response) => {
+    const fileId = String(req.params.fileId);
+    const sig = typeof req.query.sig === "string" ? req.query.sig : "";
+    const queryToken = typeof req.query.token === "string" ? req.query.token : "";
+    const authHeader = req.headers.authorization;
+    const bearerToken = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : queryToken;
+
+    let authorized = Boolean(sig && verifyFileSignature(fileId, sig));
+    if (!authorized && bearerToken) {
+      try {
+        verifyToken(bearerToken);
+        authorized = true;
+      } catch {
+        authorized = false;
+      }
+    }
+
+    if (!authorized) {
+      throw new ApiError(401, "Missing or invalid file access signature");
+    }
+
+    const stored = await readStoredOnboardingFile(fileId);
+    if (!stored) {
+      throw new ApiError(404, "Uploaded file not found");
+    }
+
+    res.removeHeader("X-Frame-Options");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    res.setHeader("Content-Type", stored.mimeType || "application/octet-stream");
+    res.setHeader(
+      "Content-Disposition",
+      `inline; filename="${stored.fileName.replace(/["\r\n]/g, "_")}"`
+    );
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.send(stored.buffer);
+  })
+);
+
 onboardingRouter.use(authenticate);
+
+const FALLBACK_ONBOARDING_SECTIONS: any[] = [
+  {
+    id: "sec-offer",
+    title: "Offer Acceptance & Joining",
+    description: "Review your employment offer terms and confirm acceptance.",
+    order: 1,
+    enabled: true,
+    icon: "FileCheck2",
+    fields: [
+      { id: "fld-offer-acc", name: "offerAccepted", label: "I accept the formal offer of employment", type: "CHECKBOX", required: true, order: 1 },
+    ],
+  },
+  {
+    id: "sec-personal",
+    title: "Personal & Identity Details",
+    description: "Personal, contact, address, and statutory identity details.",
+    order: 2,
+    enabled: true,
+    icon: "User",
+    fields: [
+      { id: "fld-firstName", name: "firstName", label: "First Name", type: "TEXT", required: true, order: 1 },
+      { id: "fld-lastName", name: "lastName", label: "Last Name", type: "TEXT", required: true, order: 2 },
+      { id: "fld-phone", name: "phone", label: "Mobile Number", type: "PHONE", required: true, order: 3 },
+      { id: "fld-pan", name: "pan", label: "PAN Number", type: "TEXT", required: false, order: 4 },
+      { id: "fld-aadhaar", name: "aadhaar", label: "Aadhaar Number", type: "TEXT", required: false, order: 5 },
+    ],
+  },
+  {
+    id: "sec-family",
+    title: "Family & Emergency",
+    description: "Family details and emergency contact information.",
+    order: 3,
+    enabled: true,
+    icon: "Users",
+    fields: [],
+  },
+  {
+    id: "sec-education",
+    title: "Academic History",
+    description: "Add your educational qualifications.",
+    order: 4,
+    enabled: true,
+    icon: "GraduationCap",
+    isRepeating: true,
+    fields: [],
+  },
+  {
+    id: "sec-experience",
+    title: "Previous Employment",
+    description: "Add prior work experience if applicable.",
+    order: 5,
+    enabled: true,
+    icon: "Briefcase",
+    isRepeating: true,
+    fields: [],
+  },
+  {
+    id: "sec-banking",
+    title: "Bank & Statutory",
+    description: "Salary disbursement bank account and PF/ESIC details.",
+    order: 6,
+    enabled: true,
+    icon: "Landmark",
+    fields: [],
+  },
+  {
+    id: "sec-documents",
+    title: "KYC & Document Upload",
+    description: "Upload mandatory verification documents.",
+    order: 7,
+    enabled: true,
+    icon: "UploadCloud",
+    fields: [],
+    documents: [
+      { id: "doc-pan", name: "PAN Card", required: true, acceptedFormats: ["PDF", "JPG", "JPEG", "PNG"], maxSizeBytes: 5 * 1024 * 1024, category: "IDENTITY" },
+      { id: "doc-aadhaar", name: "Aadhaar Card", required: true, acceptedFormats: ["PDF", "JPG", "JPEG", "PNG"], maxSizeBytes: 5 * 1024 * 1024, category: "IDENTITY" },
+    ],
+  },
+  {
+    id: "sec-policies",
+    title: "Company Policies",
+    description: "Review and accept company policies and declarations.",
+    order: 8,
+    enabled: true,
+    icon: "ShieldCheck",
+    fields: [
+      { id: "fld-coc", name: "codeOfConductAccepted", label: "Code of Conduct", type: "CHECKBOX", required: true, order: 1 },
+      { id: "fld-nda", name: "ndaAccepted", label: "Non-Disclosure Agreement", type: "CHECKBOX", required: true, order: 2 },
+      { id: "fld-posh", name: "poshAccepted", label: "POSH Policy", type: "CHECKBOX", required: true, order: 3 },
+    ],
+  },
+];
+
+async function ensureOnboardingConfig() {
+  const existing = await prisma.onboardingConfig.findFirst({
+    orderBy: { version: "desc" },
+  });
+  if (existing) return existing;
+
+  let seedConfig: any = null;
+  try {
+    const seedPath = path.resolve(process.cwd(), "prisma", "seed-data.json");
+    if (fs.existsSync(seedPath)) {
+      const parsed = JSON.parse(fs.readFileSync(seedPath, "utf8"));
+      seedConfig = parsed?.onboardingConfig ?? null;
+    }
+  } catch {
+    seedConfig = null;
+  }
+
+  try {
+    return await prisma.onboardingConfig.create({
+      data: {
+        id: seedConfig?.id || "cfg-onb-default",
+        tenantId: seedConfig?.tenantId || "tenant-ga",
+        title: seedConfig?.title || "Standard Enterprise Candidate Onboarding",
+        version: typeof seedConfig?.version === "number" ? seedConfig.version : 1,
+        isPublished: seedConfig?.isPublished ?? true,
+        publishedAt: seedConfig?.publishedAt ?? new Date().toISOString(),
+        sections: (seedConfig?.sections || FALLBACK_ONBOARDING_SECTIONS) as Prisma.InputJsonValue,
+      },
+    });
+  } catch {
+    const retry = await prisma.onboardingConfig.findFirst({
+      orderBy: { version: "desc" },
+    });
+    if (retry) return retry;
+    throw new ApiError(500, "Failed to initialize onboarding configuration.");
+  }
+}
 
 function buildEmployeeOnboardingSyncData(formData: Record<string, any>): Prisma.EmployeeUpdateInput {
   const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
   const genderVal = str(formData.gender);
   const validGender: Gender | undefined =
     genderVal === "MALE" || genderVal === "FEMALE" || genderVal === "OTHER" ? genderVal : undefined;
+
+  const educationVal =
+    formData.education ?? formData["sec-education"] ?? formData["sec_education"] ?? formData.educationDetails;
+  const experienceVal =
+    formData.experience ?? formData["sec-experience"] ?? formData["sec_experience"] ?? formData.workExperienceDetails;
+  const offerVal = formData.offerAccepted !== undefined ? formData.offerAccepted : formData.acceptOffer;
+  const policiesVal =
+    formData.policiesAccepted !== undefined
+      ? formData.policiesAccepted
+      : formData.acceptPolicies !== undefined
+      ? formData.acceptPolicies
+      : formData.codeOfConductAccepted !== undefined ||
+        formData.ndaAccepted !== undefined ||
+        formData.poshAccepted !== undefined
+      ? Boolean(formData.codeOfConductAccepted && formData.ndaAccepted && formData.poshAccepted)
+      : undefined;
+
+  const familyObj =
+    formData.familyDetails && typeof formData.familyDetails === "object"
+      ? formData.familyDetails
+      : formData.fathersName || formData.mothersName || formData.spouseName
+      ? {
+          fathersName: formData.fathersName ?? "",
+          mothersName: formData.mothersName ?? "",
+          spouseName: formData.spouseName ?? "",
+        }
+      : undefined;
+
+  const socialObj =
+    formData.socialDetails && typeof formData.socialDetails === "object"
+      ? formData.socialDetails
+      : formData.linkedinUrl || formData.githubUrl || formData.portfolioUrl
+      ? {
+          linkedin: str(formData.linkedinUrl) ?? "",
+          github: str(formData.githubUrl) ?? "",
+          portfolio: str(formData.portfolioUrl) ?? "",
+        }
+      : undefined;
 
   return {
     ...(str(formData.firstName) ? { firstName: str(formData.firstName) } : {}),
@@ -32,10 +257,20 @@ function buildEmployeeOnboardingSyncData(formData: Record<string, any>): Prisma.
     ...(validGender ? { gender: validGender } : {}),
     ...(str(formData.bloodGroup) ? { bloodGroup: str(formData.bloodGroup) } : {}),
     ...(str(formData.maritalStatus) ? { maritalStatus: str(formData.maritalStatus) } : {}),
+    ...(str(formData.nationality) ? { nationality: str(formData.nationality) } : {}),
     ...(str(formData.personalEmail) ? { personalEmail: str(formData.personalEmail) } : {}),
-    ...(str(formData.personalMobile) ? { phone: str(formData.personalMobile) } : {}),
+    ...(str(formData.phone) || str(formData.personalMobile)
+      ? { phone: str(formData.phone) || str(formData.personalMobile) }
+      : {}),
+    ...(str(formData.alternatePhone) ? { alternatePhone: str(formData.alternatePhone) } : {}),
     ...(str(formData.presentAddress) ? { presentAddress: str(formData.presentAddress) } : {}),
     ...(str(formData.permanentAddress) ? { permanentAddress: str(formData.permanentAddress) } : {}),
+    ...(str(formData.presentCity) ? { presentCity: str(formData.presentCity) } : {}),
+    ...(str(formData.permanentCity) ? { permanentCity: str(formData.permanentCity) } : {}),
+    ...(str(formData.presentState) ? { presentState: str(formData.presentState) } : {}),
+    ...(str(formData.permanentState) ? { permanentState: str(formData.permanentState) } : {}),
+    ...(str(formData.presentPincode) ? { presentPincode: str(formData.presentPincode) } : {}),
+    ...(str(formData.permanentPincode) ? { permanentPincode: str(formData.permanentPincode) } : {}),
     ...(str(formData.emergencyContactName) ? { emergencyContactName: str(formData.emergencyContactName) } : {}),
     ...(str(formData.emergencyContactRelation) ? { emergencyContactRelation: str(formData.emergencyContactRelation) } : {}),
     ...(str(formData.emergencyContactPhone) ? { emergencyContactPhone: str(formData.emergencyContactPhone) } : {}),
@@ -48,19 +283,19 @@ function buildEmployeeOnboardingSyncData(formData: Record<string, any>): Prisma.
     ...(str(formData.pan) ? { pan: str(formData.pan) } : {}),
     ...(str(formData.aadhaar) ? { aadhaar: str(formData.aadhaar) } : {}),
     ...(str(formData.uan) ? { uan: str(formData.uan) } : {}),
-    ...(formData.fathersName || formData.mothersName || formData.spouseName
-      ? {
-          familyDetails: {
-            fathersName: formData.fathersName ?? "",
-            mothersName: formData.mothersName ?? "",
-            spouseName: formData.spouseName ?? "",
-          } as Prisma.InputJsonValue,
-        }
+    ...(str(formData.esicNumber) ? { esicNumber: str(formData.esicNumber) } : {}),
+    ...(familyObj ? { familyDetails: familyObj as Prisma.InputJsonValue } : {}),
+    ...(Array.isArray(educationVal) ? { educationDetails: educationVal as Prisma.InputJsonValue } : {}),
+    ...(Array.isArray(experienceVal) ? { workExperienceDetails: experienceVal as Prisma.InputJsonValue } : {}),
+    ...(socialObj ? { socialDetails: socialObj as Prisma.InputJsonValue } : {}),
+    ...(formData.firstReference && typeof formData.firstReference === "object"
+      ? { firstReference: formData.firstReference as Prisma.InputJsonValue }
       : {}),
-    ...(formData.education ? { educationDetails: formData.education as Prisma.InputJsonValue } : {}),
-    ...(formData.experience ? { workExperienceDetails: formData.experience as Prisma.InputJsonValue } : {}),
-    ...(formData.acceptOffer !== undefined ? { offerLetterAccepted: Boolean(formData.acceptOffer) } : {}),
-    ...(formData.acceptPolicies !== undefined ? { policiesAccepted: Boolean(formData.acceptPolicies) } : {}),
+    ...(formData.secondReference && typeof formData.secondReference === "object"
+      ? { secondReference: formData.secondReference as Prisma.InputJsonValue }
+      : {}),
+    ...(offerVal !== undefined ? { offerLetterAccepted: Boolean(offerVal) } : {}),
+    ...(policiesVal !== undefined ? { policiesAccepted: Boolean(policiesVal) } : {}),
   };
 }
 
@@ -75,9 +310,7 @@ function ensureSelfOrHr(req: Request, employeeId: string): void {
 onboardingRouter.get(
   "/config",
   asyncHandler(async (_req: Request, res: Response) => {
-    const config = await prisma.onboardingConfig.findFirst({
-      orderBy: { version: "desc" },
-    });
+    const config = await ensureOnboardingConfig();
     res.json({ success: true, data: config });
   })
 );
@@ -207,10 +440,7 @@ onboardingRouter.patch(
         },
       });
     } else {
-      const config = await prisma.onboardingConfig.findFirst({ orderBy: { version: "desc" } });
-      if (!config) {
-        throw new ApiError(400, "No onboarding configuration available.");
-      }
+      const config = await ensureOnboardingConfig();
       dossier = await prisma.candidateDossier.create({
         data: {
           employeeId,
@@ -234,6 +464,38 @@ onboardingRouter.patch(
 );
 
 onboardingRouter.post(
+  "/dossiers/:employeeId/upload",
+  validate({ body: uploadDocumentFileSchema }),
+  asyncHandler(async (req: Request, res: Response) => {
+    const employeeId = String(req.params.employeeId);
+    ensureSelfOrHr(req, employeeId);
+
+    const { fileName, mimeType, dataUrl } = req.body as {
+      fileName: string;
+      mimeType: string;
+      dataUrl: string;
+    };
+
+    const saved = await saveUploadedOnboardingFile({
+      req,
+      employeeId,
+      fileName,
+      mimeType,
+      dataUrl,
+    });
+
+    res.status(201).json({
+      success: true,
+      data: {
+        ...saved,
+        fileName,
+        mimeType,
+      },
+    });
+  })
+);
+
+onboardingRouter.post(
   "/dossiers/:employeeId/submit",
   validate({ body: submitDossierSchema }),
   asyncHandler(async (req: Request, res: Response) => {
@@ -243,6 +505,9 @@ onboardingRouter.post(
     const { formData, uploadedDocuments } = req.body;
     const now = new Date();
     const existing = await prisma.candidateDossier.findFirst({ where: { employeeId } });
+    const isResubmission =
+      existing?.status === "CHANGES_REQUESTED" || existing?.status === "RESUBMITTED";
+    const nextDossierStatus = isResubmission ? "RESUBMITTED" : "SUBMITTED";
 
     let dossier;
     if (existing) {
@@ -251,21 +516,18 @@ onboardingRouter.post(
         data: {
           formData: formData as Prisma.InputJsonValue,
           uploadedDocuments: uploadedDocuments as Prisma.InputJsonValue,
-          status: "SUBMITTED",
+          status: nextDossierStatus,
           submittedAt: now,
         },
       });
     } else {
-      const config = await prisma.onboardingConfig.findFirst({ orderBy: { version: "desc" } });
-      if (!config) {
-        throw new ApiError(400, "No onboarding configuration available.");
-      }
+      const config = await ensureOnboardingConfig();
       dossier = await prisma.candidateDossier.create({
         data: {
           employeeId,
           configId: config.id,
           configVersion: config.version,
-          status: "SUBMITTED",
+          status: nextDossierStatus,
           formData: formData as Prisma.InputJsonValue,
           uploadedDocuments: uploadedDocuments as Prisma.InputJsonValue,
           submittedAt: now,
@@ -273,43 +535,113 @@ onboardingRouter.post(
       });
     }
 
-    await prisma.employee.update({
+    const updatedEmployee = await prisma.employee.update({
       where: { id: employeeId },
       data: {
         ...buildEmployeeOnboardingSyncData(formData),
         onboardingStatus: "SUBMITTED",
+      },
+      select: {
+        firstName: true,
+        lastName: true,
+        email: true,
+        personalEmail: true,
+        employeeCode: true,
       },
     });
 
     if (Array.isArray(uploadedDocuments) && uploadedDocuments.length > 0) {
       const existingDocs = await prisma.employeeDocument.findMany({
         where: { employeeId },
-        select: { title: true },
+        select: { id: true, title: true },
       });
-      const existingTitles = new Set(existingDocs.map((d) => d.title));
-      const newDocs = uploadedDocuments
-        .filter((d: any) => d?.name && !existingTitles.has(d.name))
-        .map((d: any) => ({
-          employeeId,
-          title: String(d.name),
-          category: "IDENTITY" as DocumentCategory,
-          fileSize: String(d.size || "120 KB"),
-          fileType: String(d.type || "application/pdf"),
-        }));
-      if (newDocs.length > 0) {
-        await prisma.employeeDocument.createMany({ data: newDocs });
+      const existingByTitle = new Map(existingDocs.map((d) => [d.title, d.id]));
+      const allowedCategories = new Set<DocumentCategory>([
+        "IDENTITY",
+        "ACADEMIC",
+        "EXPERIENCE",
+        "PAYROLL",
+        "COMPANY_POLICY",
+        "OTHER",
+      ]);
+
+      const docsToCreate: Prisma.EmployeeDocumentCreateManyInput[] = [];
+      for (const d of uploadedDocuments) {
+        if (!d?.name) continue;
+        const title = String(d.name);
+        const category: DocumentCategory = allowedCategories.has(d.category)
+          ? d.category
+          : "IDENTITY";
+        const fileSize = String(d.size || "120 KB");
+        const fileType = String(d.type || "application/pdf");
+        const r2Key = d.url ? String(d.url) : d.r2Key ? String(d.r2Key) : null;
+
+        const existingDocId = existingByTitle.get(title);
+        if (existingDocId) {
+          await prisma.employeeDocument.update({
+            where: { id: existingDocId },
+            data: { category, fileSize, fileType, r2Key },
+          });
+        } else {
+          docsToCreate.push({
+            employeeId,
+            title,
+            category,
+            fileSize,
+            fileType,
+            r2Key,
+          });
+        }
+      }
+      if (docsToCreate.length > 0) {
+        await prisma.employeeDocument.createMany({ data: docsToCreate });
       }
     }
 
-    await recordAuditLog({
-      req,
-      action: "Onboarding Dossier Submitted",
-      module: "Onboarding",
-      recordId: dossier.id,
-      details: `Employee ${employeeId} submitted onboarding dossier`,
+    const hrAdmins = await prisma.user.findMany({
+      where: {
+        isActive: true,
+        role: { in: ["HR_ADMIN", "SUPER_ADMIN"] },
+      },
+      select: { id: true, email: true, role: true },
     });
 
-    res.json({ success: true, data: dossier });
+    const candidateName = `${updatedEmployee.firstName} ${updatedEmployee.lastName}`.trim();
+    if (hrAdmins.length > 0) {
+      await prisma.notificationItem.createMany({
+        data: hrAdmins.map((hr) => ({
+          userId: hr.id,
+          title: isResubmission
+            ? `Onboarding Resubmitted (${updatedEmployee.employeeCode})`
+            : `Onboarding Dossier Submitted (${updatedEmployee.employeeCode})`,
+          message: `${candidateName} ${isResubmission ? "resubmitted updated" : "submitted"} onboarding details & KYC documents for HR verification.`,
+          type: "employee",
+          link: "/people/employees",
+        })),
+      });
+    }
+
+    const primaryHrEmail =
+      hrAdmins.find((u) => u.role === "HR_ADMIN")?.email || hrAdmins[0]?.email;
+
+    const emailDelivery = await sendOnboardingSubmittedEmails({
+      candidateEmail: updatedEmployee.personalEmail || updatedEmployee.email,
+      candidateName,
+      employeeCode: updatedEmployee.employeeCode,
+      hrEmail: primaryHrEmail,
+      portalBaseUrl: env.APP_URL,
+      isResubmission,
+    });
+
+    await recordAuditLog({
+      req,
+      action: isResubmission ? "Onboarding Dossier Resubmitted" : "Onboarding Dossier Submitted",
+      module: "Onboarding",
+      recordId: dossier.id,
+      details: `Employee ${employeeId} (${updatedEmployee.employeeCode}) ${isResubmission ? "resubmitted" : "submitted"} onboarding dossier`,
+    });
+
+    res.json({ success: true, data: { ...dossier, emailDelivery } });
   })
 );
 
@@ -363,7 +695,13 @@ onboardingRouter.post(
           ...(decision === "APPROVED" ? { status: "ACTIVE" } : {}),
           ...(decision === "REJECTED" ? { status: "TERMINATED" } : {}),
         },
-        select: { employeeCode: true },
+        select: {
+          employeeCode: true,
+          firstName: true,
+          lastName: true,
+          email: true,
+          personalEmail: true,
+        },
       });
 
       if (decision === "REJECTED") {
@@ -373,7 +711,43 @@ onboardingRouter.post(
         });
       }
 
-      return { updated, employeeCode: updatedEmp.employeeCode, promotedEmployeeCode };
+      return { updated, updatedEmp, promotedEmployeeCode };
+    });
+
+    const candidateUser = await prisma.user.findFirst({
+      where: { employeeId },
+      select: { id: true },
+    });
+    if (candidateUser) {
+      await prisma.notificationItem.create({
+        data: {
+          userId: candidateUser.id,
+          title:
+            decision === "APPROVED"
+              ? `Onboarding Approved (${result.updatedEmp.employeeCode})`
+              : decision === "CHANGES_REQUESTED"
+              ? "Onboarding Changes Requested"
+              : "Onboarding Application Closed",
+          message:
+            decision === "APPROVED"
+              ? `Your onboarding dossier was approved! Official Employee ID: ${result.updatedEmp.employeeCode}. Full HRMS access is now unlocked.`
+              : decision === "CHANGES_REQUESTED"
+              ? `HR requested updates on your onboarding dossier${reviewNotes ? `: ${reviewNotes}` : "."}`
+              : `Your onboarding dossier was marked as rejected${reviewNotes ? `: ${reviewNotes}` : "."}`,
+          type: "employee",
+          link: decision === "APPROVED" ? "/dashboard" : "/onboarding",
+        },
+      });
+    }
+
+    const emailDelivery = await sendOnboardingReviewEmail({
+      to: result.updatedEmp.personalEmail || result.updatedEmp.email,
+      candidateName: `${result.updatedEmp.firstName} ${result.updatedEmp.lastName}`.trim(),
+      employeeCode: result.updatedEmp.employeeCode,
+      workEmail: result.updatedEmp.email,
+      decision,
+      reviewNotes,
+      portalBaseUrl: env.APP_URL,
     });
 
     await recordAuditLog({
@@ -390,7 +764,8 @@ onboardingRouter.post(
       success: true,
       data: {
         ...result.updated,
-        employeeCode: result.employeeCode,
+        employeeCode: result.updatedEmp.employeeCode,
+        emailDelivery,
       },
     });
   })

@@ -109,3 +109,8 @@ export const createDocumentSchema = z.object({
   fileType: z.string().default("application/pdf"),
   r2Key: z.string().nullable().optional(),
 });
+
+export const sendBulkCredentialsSchema = z.object({
+  employeeIds: z.array(z.string().min(1)).optional(),
+  mode: z.enum(["pending", "all"]).default("pending"),
+});
