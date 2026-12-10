@@ -1,4 +1,5 @@
 import express from "express";
+import compression from "compression";
 import cors from "cors";
 import helmet from "helmet";
 import morgan from "morgan";
@@ -17,10 +18,19 @@ import { appraisalsRouter } from "./modules/appraisals/appraisals.routes";
 import { reportsRouter } from "./modules/reports/reports.routes";
 import { systemRouter } from "./modules/system/system.routes";
 import { outlookRouter } from "./modules/integrations/outlook.routes";
+import { eventsRouter } from "./modules/events/events.routes";
 import { asyncHandler } from "./utils/asyncHandler";
 
 export const app = express();
 
+app.set("etag", "strong");
+app.use(compression());
+app.use((req, res, next) => {
+  if (req.method === "GET" && req.path.startsWith("/api/")) {
+    res.setHeader("Cache-Control", "private, no-cache");
+  }
+  next();
+});
 app.use(helmet());
 app.use(
   cors({
@@ -50,6 +60,7 @@ app.use("/api/appraisals", appraisalsRouter);
 app.use("/api/reports", reportsRouter);
 app.use("/api/system", systemRouter);
 app.use("/api/integrations/outlook", outlookRouter);
+app.use("/api/events", eventsRouter);
 app.use("/rest_api", biometricRouter);
 
 app.use((_req, res) => {

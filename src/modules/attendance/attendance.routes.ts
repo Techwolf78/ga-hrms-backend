@@ -7,6 +7,8 @@ import { validate } from "../../middleware/validate";
 import { ApiError } from "../../utils/apiError";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { recordAuditLog } from "../../utils/audit";
+import { getOrSetCache, invalidateCache } from "../../utils/cache";
+import { emitDataChange } from "../../utils/eventBus";
 import { evaluateGryphonAttendance } from "./attendance.rules";
 import {
   biometricSyncSchema,
@@ -44,19 +46,27 @@ async function canReviewEmployeeRequest(req: Request, targetEmployeeId: string):
   return false;
 }
 
-// Bootstrap shifts, attendance records, and regularizations
+// Bootstrap shifts, attendance records (last 30 days), and regularizations
 attendanceRouter.get(
   "/bootstrap",
   asyncHandler(async (_req: Request, res: Response) => {
+    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+
     const [shifts, attendanceRecords, regularizations] = await Promise.all([
-      prisma.shift.findMany({ orderBy: { name: "asc" } }),
+      getOrSetCache("shifts:all", 5 * 60 * 1000, () =>
+        prisma.shift.findMany({ orderBy: { name: "asc" } })
+      ),
       prisma.attendanceRecord.findMany({
+        where: { date: { gte: thirtyDaysAgo } },
         include: { punches: true },
         orderBy: { date: "desc" },
         take: 1000,
       }),
       prisma.attendanceRegularization.findMany({
         orderBy: { appliedDate: "desc" },
+        take: 500,
       }),
     ]);
 
@@ -78,6 +88,8 @@ attendanceRouter.post(
   validate({ body: createShiftSchema }),
   asyncHandler(async (req: Request, res: Response) => {
     const shift = await prisma.shift.create({ data: req.body });
+    invalidateCache("shifts:");
+    emitDataChange("ATTENDANCE_UPDATED");
     await recordAuditLog({
       req,
       action: "Shift Created",
@@ -96,6 +108,8 @@ attendanceRouter.patch(
   asyncHandler(async (req: Request, res: Response) => {
     const id = String(req.params.id);
     const shift = await prisma.shift.update({ where: { id }, data: req.body });
+    invalidateCache("shifts:");
+    emitDataChange("ATTENDANCE_UPDATED");
     await recordAuditLog({
       req,
       action: "Shift Updated",
