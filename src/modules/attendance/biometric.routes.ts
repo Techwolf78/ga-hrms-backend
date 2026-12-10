@@ -163,10 +163,11 @@ biometricRouter.post(
         workingHours = Number((diffMins / 60).toFixed(2));
       }
 
-      // Leave Policy 2027: Late Arrival window starts after 10:00 AM (600 mins)
-      const lateCutoffMins = toMinutes("10:00");
-      const inMins = firstIn ? toMinutes(firstIn) : lateCutoffMins;
-      const lateMinutes = inMins > lateCutoffMins ? inMins - lateCutoffMins : 0;
+      // Leave Policy 2027: 10:00 AM shift start + 5 min grace (late after 10:05 AM)
+      const shiftStartMins = toMinutes("10:00");
+      const graceEndMins = shiftStartMins + 5;
+      const inMins = firstIn ? toMinutes(firstIn) : shiftStartMins;
+      const lateMinutes = inMins > graceEndMins ? inMins - shiftStartMins : 0;
       const status = lateMinutes > 0 ? AttendanceStatus.LATE : AttendanceStatus.PRESENT;
 
       await prisma.attendanceRecord.update({

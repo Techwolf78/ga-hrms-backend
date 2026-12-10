@@ -150,10 +150,10 @@ attendanceRouter.post(
       });
 
       if (!existing) {
-        // Leave Policy 2027: Late Arrival window starts after 10:00 AM (600 mins)
-        const lateCutoffMins = parseTimeToMinutes("10:00");
+        // Leave Policy 2027: 10:00 AM shift start + 5 min grace (late after 10:05 AM)
+        const shiftStart = parseTimeToMinutes("10:00");
         const punchMins = parseTimeToMinutes(timeStr);
-        const lateMinutes = body.type === "IN" ? Math.max(0, punchMins - lateCutoffMins) : 0;
+        const lateMinutes = body.type === "IN" && punchMins > shiftStart + 5 ? punchMins - shiftStart : 0;
         const status: AttendanceStatus = lateMinutes > 0 ? "LATE" : "PRESENT";
 
         return tx.attendanceRecord.create({
