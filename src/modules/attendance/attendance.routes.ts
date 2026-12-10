@@ -107,6 +107,46 @@ attendanceRouter.patch(
   })
 );
 
+attendanceRouter.delete(
+  "/shifts/:id",
+  requirePermission("org:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const existing = await prisma.shift.findUnique({ where: { id } });
+    if (!existing) {
+      throw new ApiError(404, "Shift not found");
+    }
+
+    const assignedCount = await prisma.employee.count({ where: { shiftId: id } });
+    if (assignedCount > 0) {
+      throw new ApiError(
+        409,
+        `Cannot delete "${existing.name}" while ${assignedCount} employee(s) are assigned to it. Reassign them first.`
+      );
+    }
+
+    const fallbackShift = await prisma.shift.findFirst({ where: { id: { not: id } } });
+    if (fallbackShift) {
+      await prisma.attendanceRecord.updateMany({
+        where: { shiftId: id },
+        data: { shiftId: fallbackShift.id },
+      });
+    }
+
+    await prisma.shift.delete({ where: { id } });
+
+    await recordAuditLog({
+      req,
+      action: "Shift Deleted",
+      module: "Attendance",
+      recordId: id,
+      details: `Deleted shift ${existing.name} (${existing.code})`,
+    });
+
+    res.json({ success: true, data: { deleted: true } });
+  })
+);
+
 // --- WEB / MOBILE PUNCH ---
 attendanceRouter.post(
   "/punch",
