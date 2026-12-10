@@ -6,6 +6,8 @@ import { validate } from "../../middleware/validate";
 import { ApiError } from "../../utils/apiError";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { recordAuditLog } from "../../utils/audit";
+import { getOrSetCache, invalidateCache } from "../../utils/cache";
+import { emitDataChange } from "../../utils/eventBus";
 import { syncEmployeeLeaveBalances, validateGryphonLeaveApplication } from "./leaves.rules";
 import {
   createHolidaySchema,
@@ -35,21 +37,27 @@ async function canReviewEmployeeLeave(req: Request, targetEmployeeId: string): P
 leavesRouter.get(
   "/bootstrap",
   asyncHandler(async (_req: Request, res: Response) => {
-    const [leaveTypes, leaveBalances, leaveRequests, holidays] = await Promise.all([
-      prisma.leaveType.findMany({ orderBy: { code: "asc" } }),
+    const [leaveTypes, leaveBalances, leaveRequests, mappedHolidays] = await Promise.all([
+      getOrSetCache("leaves:types", 5 * 60 * 1000, () =>
+        prisma.leaveType.findMany({ orderBy: { code: "asc" } })
+      ),
       prisma.leaveBalance.findMany(),
-      prisma.leaveRequest.findMany({ orderBy: { appliedDate: "desc" } }),
-      prisma.holiday.findMany({ include: { branches: true }, orderBy: { date: "asc" } }),
+      prisma.leaveRequest.findMany({ orderBy: { appliedDate: "desc" }, take: 500 }),
+      getOrSetCache("leaves:holidays", 5 * 60 * 1000, async () => {
+        const holidays = await prisma.holiday.findMany({
+          include: { branches: true },
+          orderBy: { date: "asc" },
+        });
+        return holidays.map((h) => ({
+          id: h.id,
+          name: h.name,
+          date: h.date,
+          day: h.day,
+          isOptional: h.isOptional,
+          applicableBranches: h.branches.map((b) => b.id),
+        }));
+      }),
     ]);
-
-    const mappedHolidays = holidays.map((h) => ({
-      id: h.id,
-      name: h.name,
-      date: h.date,
-      day: h.day,
-      isOptional: h.isOptional,
-      applicableBranches: h.branches.map((b) => b.id),
-    }));
 
     res.json({
       success: true,
@@ -74,6 +82,8 @@ leavesRouter.patch(
       where: { id },
       data: req.body,
     });
+    invalidateCache("leaves:types");
+    emitDataChange("LEAVES_UPDATED");
     await recordAuditLog({
       req,
       action: "Leave Policy Updated",

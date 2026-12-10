@@ -431,6 +431,8 @@ model AttendanceRecord {
   punches          PunchLog[]
 
   @@unique([employeeId, date])
+  @@index([date(sort: Desc)])
+  @@index([status, date])
 }
 
 model PunchLog {
@@ -445,6 +447,7 @@ model PunchLog {
   biometricSerial    Int?             @unique
 
   @@index([date])
+  @@index([attendanceRecordId])
 }
 
 model AttendanceRegularization {
@@ -462,6 +465,10 @@ model AttendanceRegularization {
   originalFirstIn  String?
   originalLastOut  String?
   originalStatus   AttendanceStatus?
+
+  @@index([employeeId, date])
+  @@index([status, appliedDate(sort: Desc)])
+  @@index([appliedDate(sort: Desc)])
 }
 
 // ----------------------------------------------------
@@ -513,6 +520,10 @@ model LeaveRequest {
   reviewedBy      String?
   reviewedAt      String?
   rejectionReason String?
+
+  @@index([employeeId, status])
+  @@index([status, appliedDate(sort: Desc)])
+  @@index([fromDate, toDate])
 }
 
 model Holiday {
