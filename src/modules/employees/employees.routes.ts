@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { Router, Request, Response } from "express";
 import { DocumentCategory, EmploymentStatus, Prisma } from "@prisma/client";
 import { env } from "../../config/env";
@@ -18,6 +19,7 @@ import {
 import {
   createDocumentSchema,
   createEmployeeSchema,
+  sendBulkCredentialsSchema,
   updateEmployeeSchema,
   updateEmployeeStatusSchema,
 } from "./employees.schema";
@@ -581,5 +583,153 @@ employeesRouter.delete(
     const docId = String(req.params.docId);
     await prisma.employeeDocument.delete({ where: { id: docId } });
     res.json({ success: true, data: { deleted: true } });
+  })
+);
+
+function generateCredentialPassword(): string {
+  return `GA@${crypto.randomBytes(5).toString("base64url").slice(0, 8)}`;
+}
+
+async function dispatchEmployeeCredentialsForId(params: {
+  employeeId: string;
+}): Promise<{
+  employeeId: string;
+  employeeCode: string;
+  recipient: string;
+  sent: boolean;
+  mode: string;
+  reason?: string;
+}> {
+  const emp = await prisma.employee.findUnique({
+    where: { id: params.employeeId },
+    include: {
+      department: { select: { name: true } },
+      designation: { select: { title: true } },
+      user: { select: { id: true, email: true, isActive: true } },
+    },
+  });
+
+  if (!emp) {
+    throw new ApiError(404, "Employee not found");
+  }
+  if (!emp.user) {
+    throw new ApiError(404, `No login account found for ${emp.employeeCode}`);
+  }
+
+  const temporaryPassword = generateCredentialPassword();
+  const passwordHash = await hashPassword(temporaryPassword);
+
+  await prisma.user.update({
+    where: { id: emp.user.id },
+    data: {
+      passwordHash,
+      isActive: true,
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+    },
+  });
+
+  const targetEmail = (emp.personalEmail || emp.email).trim();
+  const delivery: EmailDeliveryResult = await sendOnboardingInviteEmail({
+    to: targetEmail,
+    candidateName: `${emp.firstName} ${emp.lastName}`.trim(),
+    employeeCode: emp.employeeCode,
+    workEmail: emp.user.email,
+    tempPassword: temporaryPassword,
+    joiningDate: emp.joiningDate,
+    department: emp.department?.name || emp.departmentId,
+    designation: emp.designation?.title || emp.designationId,
+    portalUrl: env.APP_URL,
+    isPreboardingInvite: !emp.onboardingCompleted,
+  });
+
+  return {
+    employeeId: emp.id,
+    employeeCode: emp.employeeCode,
+    recipient: delivery.recipient || targetEmail,
+    sent: delivery.sent,
+    mode: delivery.mode,
+    reason: delivery.reason,
+  };
+}
+
+// Bulk dispatch onboarding / portal credentials (defaults to pending / never-logged-in employees)
+employeesRouter.post(
+  "/send-credentials-bulk",
+  requirePermission("employees:write"),
+  validate({ body: sendBulkCredentialsSchema }),
+  asyncHandler(async (req: Request, res: Response) => {
+    const { employeeIds, mode } = req.body as {
+      employeeIds?: string[];
+      mode: "pending" | "all";
+    };
+
+    const candidates = await prisma.employee.findMany({
+      where: {
+        status: { in: ["ACTIVE", "PROBATION"] },
+        ...(employeeIds && employeeIds.length > 0 ? { id: { in: employeeIds } } : {}),
+      },
+      include: {
+        user: { select: { id: true, lastLoginAt: true, isActive: true } },
+      },
+      orderBy: { employeeCode: "asc" },
+    });
+
+    const eligible = candidates.filter((emp) => {
+      if (!emp.user) return false;
+      if (employeeIds && employeeIds.length > 0) return true;
+      if (mode === "all") return true;
+      return emp.onboardingStatus !== "VERIFIED" || emp.user.lastLoginAt === null;
+    });
+
+    const results: Awaited<ReturnType<typeof dispatchEmployeeCredentialsForId>>[] = [];
+    for (const emp of eligible) {
+      const r = await dispatchEmployeeCredentialsForId({
+        employeeId: emp.id,
+      });
+      results.push(r);
+    }
+
+    const sentCount = results.filter((r) => r.sent).length;
+    const failedCount = results.length - sentCount;
+
+    await recordAuditLog({
+      req,
+      action: "Bulk Onboarding Credentials Dispatched",
+      module: "Employees",
+      details: `Dispatched credentials (${mode}) to ${sentCount}/${results.length} employees (${failedCount} failed).`,
+    });
+
+    res.json({
+      success: true,
+      data: {
+        totalEligible: results.length,
+        sentCount,
+        failedCount,
+        results,
+      },
+    });
+  })
+);
+
+// Single employee credential dispatch
+employeesRouter.post(
+  "/:id/send-credentials",
+  requirePermission("employees:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const result = await dispatchEmployeeCredentialsForId({
+      employeeId: id,
+    });
+
+    await recordAuditLog({
+      req,
+      action: "Employee Credentials Dispatched",
+      module: "Employees",
+      recordId: id,
+      details: `Dispatched portal login credentials to ${result.employeeCode} (${result.recipient}) [${result.mode}]`,
+    });
+
+    res.json({ success: true, data: result });
   })
 );
