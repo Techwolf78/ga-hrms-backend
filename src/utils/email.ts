@@ -1,6 +1,5 @@
 import nodemailer, { Transporter } from "nodemailer";
 import { env } from "../config/env";
-import { sendMailViaOutlook } from "./outlookClient";
 
 export interface EmailDeliveryResult {
   sent: boolean;
@@ -130,34 +129,7 @@ export async function deliverEmail(params: {
   }
 
   try {
-    // 1. Prefer connected Outlook (Microsoft Graph Mail.Send) if linked
-    try {
-      const outlookResult = await sendMailViaOutlook({
-        to: recipient,
-        subject: params.subject,
-        html: params.html,
-      });
-      if (outlookResult) {
-        return {
-          sent: true,
-          mode: "outlook",
-          recipient,
-          sender: outlookResult.senderEmail,
-        };
-      }
-    } catch (outlookErr: any) {
-      console.warn("[Email] Connected Outlook send failed, falling back:", outlookErr?.message || outlookErr);
-      if (!env.SMTP_USER && env.NODE_ENV === "production" && env.EMAIL_DEV_PREVIEW !== "true") {
-        return {
-          sent: false,
-          mode: "error",
-          recipient,
-          reason: outlookErr?.message || "Outlook send failed",
-        };
-      }
-    }
-
-    // 2. Fall back to configured SMTP (AWS SES / Outlook SMTP) or local Ethereal preview
+    // Send via configured SMTP (AWS SES) or local Ethereal dev preview
     const transportInfo = await getTransporter();
     if (!transportInfo) {
       return {
