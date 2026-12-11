@@ -481,6 +481,66 @@ employeesRouter.patch(
   })
 );
 
+// Confirm employee probation -> Full-Time Active
+employeesRouter.post(
+  "/:id/probation/confirm",
+  requirePermission("employees:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const { confirmedBy } = (req.body || {}) as { confirmedBy?: string };
+
+    const updated = await prisma.employee.update({
+      where: { id },
+      data: { status: "ACTIVE" },
+    });
+
+    await prisma.user.updateMany({
+      where: { employeeId: id },
+      data: { isActive: true },
+    });
+
+    await recordAuditLog({
+      req,
+      action: "Probation Confirmed (Full-Time)",
+      module: "Employees",
+      recordId: id,
+      details: `${updated.employeeCode} confirmed full-time${confirmedBy ? ` by ${confirmedBy}` : ""}`,
+    });
+
+    res.json({ success: true, data: updated });
+  })
+);
+
+// Extend employee probation period
+employeesRouter.post(
+  "/:id/probation/extend",
+  requirePermission("employees:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const { extraDays = 30, probationEndDate } = (req.body || {}) as {
+      extraDays?: number;
+      probationEndDate?: string;
+    };
+
+    const updated = await prisma.employee.update({
+      where: { id },
+      data: { status: "PROBATION" },
+    });
+
+    await recordAuditLog({
+      req,
+      action: `Probation Extended (+${extraDays} days)`,
+      module: "Employees",
+      recordId: id,
+      details: `${updated.employeeCode} probation extended by ${extraDays} days${
+        probationEndDate ? ` (until ${probationEndDate})` : ""
+      }`,
+    });
+
+    res.json({ success: true, data: updated });
+  })
+);
+
 // Lifecycle status transitions (Confirmation, Notice Period, Resigned, Terminated)
 employeesRouter.patch(
   "/:id/status",
@@ -513,6 +573,66 @@ employeesRouter.patch(
       module: "Employees",
       recordId: id,
       details: reason ? `${updated.employeeCode} -> ${status}: ${reason}` : `${updated.employeeCode} -> ${status}`,
+    });
+
+    res.json({ success: true, data: updated });
+  })
+);
+
+// Confirm employee probation -> Full-Time Active
+employeesRouter.post(
+  "/:id/probation/confirm",
+  requirePermission("employees:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const { confirmedBy } = (req.body || {}) as { confirmedBy?: string };
+
+    const updated = await prisma.employee.update({
+      where: { id },
+      data: { status: "ACTIVE" },
+    });
+
+    await prisma.user.updateMany({
+      where: { employeeId: id },
+      data: { isActive: true },
+    });
+
+    await recordAuditLog({
+      req,
+      action: "Probation Confirmed (Full-Time)",
+      module: "Employees",
+      recordId: id,
+      details: `${updated.employeeCode} confirmed full-time${confirmedBy ? ` by ${confirmedBy}` : ""}`,
+    });
+
+    res.json({ success: true, data: updated });
+  })
+);
+
+// Extend employee probation period
+employeesRouter.post(
+  "/:id/probation/extend",
+  requirePermission("employees:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const { extraDays = 30, probationEndDate } = (req.body || {}) as {
+      extraDays?: number;
+      probationEndDate?: string;
+    };
+
+    const updated = await prisma.employee.update({
+      where: { id },
+      data: { status: "PROBATION" },
+    });
+
+    await recordAuditLog({
+      req,
+      action: `Probation Extended (+${extraDays} days)`,
+      module: "Employees",
+      recordId: id,
+      details: `${updated.employeeCode} probation extended by ${extraDays} days${
+        probationEndDate ? ` (until ${probationEndDate})` : ""
+      }`,
     });
 
     res.json({ success: true, data: updated });
