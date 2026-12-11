@@ -7,6 +7,7 @@ export interface JwtPayload {
   email: string;
   role: UserRole;
   employeeId?: string | null;
+  tv?: number;
 }
 
 export function signToken(

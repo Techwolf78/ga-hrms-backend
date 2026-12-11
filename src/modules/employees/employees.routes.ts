@@ -10,6 +10,16 @@ import { ApiError } from "../../utils/apiError";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { recordAuditLog } from "../../utils/audit";
 import { EmailDeliveryResult, sendOnboardingInviteEmail } from "../../utils/email";
+import {
+  buildInvitePortalUrl,
+  createOnboardingInvite,
+  DEFAULT_INVITE_TTL_HOURS,
+  resolvePortalBaseOrigin,
+} from "../../utils/inviteToken";
+import {
+  buildPublicApiFileUrl,
+  saveUploadedOnboardingFile,
+} from "../../utils/fileStorage";
 import { hashPassword } from "../../utils/password";
 import {
   generateNextCandidateCode,
@@ -99,14 +109,29 @@ async function validateManagerNoCycle(employeeId: string, newManagerId: string):
   }
 }
 
-// List employees with filtering and privacy protection
+// List employees with filtering, pre-boarding sandbox, and privacy protection
 employeesRouter.get(
   "/",
   requirePermission("employees:read"),
   asyncHandler(async (req: Request, res: Response) => {
     const { departmentId, branchId, status, search } = req.query as Record<string, string | undefined>;
+    const isHrOrAdmin = req.user ? hasPermission(req.user.role, "employees:write") : false;
+
+    // Pre-boarding candidates who haven't completed onboarding can only read their own record
+    let restrictToSelfId: string | undefined;
+    if (!isHrOrAdmin && req.user?.employeeId) {
+      const self = await prisma.employee.findUnique({
+        where: { id: req.user.employeeId },
+        select: { onboardingCompleted: true },
+      });
+      if (self && !self.onboardingCompleted) {
+        restrictToSelfId = req.user.employeeId;
+      }
+    }
+
     const employees = await prisma.employee.findMany({
       where: {
+        ...(restrictToSelfId ? { id: restrictToSelfId } : {}),
         ...(departmentId ? { departmentId } : {}),
         ...(branchId ? { branchId } : {}),
         ...(status ? { status: status as EmploymentStatus } : {}),
@@ -129,6 +154,33 @@ employeesRouter.get(
     );
 
     res.json({ success: true, data: sanitized });
+  })
+);
+
+// List employee documents (HR sees all; employees see only their own)
+employeesRouter.get(
+  "/documents",
+  requirePermission("employees:read"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const isHrOrAdmin = req.user ? hasPermission(req.user.role, "employees:write") : false;
+    const docs = await prisma.employeeDocument.findMany({
+      where: isHrOrAdmin
+        ? undefined
+        : { employeeId: req.user?.employeeId || "__none__" },
+      orderBy: { uploadDate: "desc" },
+    });
+
+    const refreshed = docs.map((d) => {
+      if (d.r2Key) {
+        const match = /\/api\/onboarding\/files\/([^/?#]+)/.exec(d.r2Key);
+        if (match?.[1]) {
+          return { ...d, r2Key: buildPublicApiFileUrl(req, match[1]) };
+        }
+      }
+      return d;
+    });
+
+    res.json({ success: true, data: refreshed });
   })
 );
 
@@ -242,10 +294,11 @@ employeesRouter.post(
 
     const isImmediateVerified =
       payload.onboardingCompleted === true || payload.onboardingStatus === "VERIFIED";
-    const tempPassword = payload.temporaryPassword || "Password@123";
-    const passwordHash = await hashPassword(tempPassword);
+    // Passwordless onboarding: if no explicit password is provided, lock with high-entropy secret until invite acceptance
+    const initialSecret = payload.temporaryPassword || crypto.randomBytes(24).toString("base64url");
+    const passwordHash = await hashPassword(initialSecret);
 
-    const created = await prisma.$transaction(async (tx) => {
+    const { emp: created, userId: createdUserId } = await prisma.$transaction(async (tx) => {
       const employeeCode =
         payload.employeeCode?.trim() ||
         (isImmediateVerified
@@ -312,7 +365,7 @@ employeesRouter.post(
         },
       });
 
-      await tx.user.create({
+      const createdUser = await tx.user.create({
         data: {
           email: workEmail,
           passwordHash,
@@ -321,6 +374,7 @@ employeesRouter.post(
           avatar: emp.avatar,
           employeeId: emp.id,
         },
+        select: { id: true },
       });
 
       if (emp.monthlyCtc > 0) {
@@ -349,38 +403,49 @@ employeesRouter.post(
         });
       }
 
-      return emp;
+      return { emp, userId: createdUser.id };
     });
 
     const shouldSendInviteEmail =
       payload.sendInviteEmail !== undefined ? payload.sendInviteEmail : !isImmediateVerified;
 
+    let inviteUrl: string | undefined;
+    let inviteExpiresAt: string | undefined;
     let emailDelivery: EmailDeliveryResult | undefined;
-    if (shouldSendInviteEmail) {
-      const recipient = created.personalEmail || created.email;
-      const [dept, desig] = await Promise.all([
-        prisma.department.findUnique({ where: { id: created.departmentId }, select: { name: true } }),
-        prisma.designation.findUnique({ where: { id: created.designationId }, select: { title: true } }),
-      ]);
-      const baseOrigin =
-        env.APP_URL ||
-        req.get("origin") ||
-        env.CORS_ORIGIN.split(",")[0]?.trim() ||
-        "http://localhost:5173";
-      const portalUrl = `${baseOrigin.replace(/\/+$/, "")}${isImmediateVerified ? "/login" : "/onboarding"}`;
 
-      emailDelivery = await sendOnboardingInviteEmail({
-        to: recipient,
-        candidateName: `${created.firstName} ${created.lastName}`.trim(),
-        employeeCode: created.employeeCode,
-        workEmail: created.email,
-        tempPassword,
-        portalUrl,
-        designation: desig?.title,
-        department: dept?.name,
-        joiningDate: created.joiningDate,
-        isPreboardingInvite: !isImmediateVerified,
+    if (shouldSendInviteEmail || !isImmediateVerified) {
+      const purpose = isImmediateVerified ? "PORTAL_ACTIVATION" : "ONBOARDING_INVITE";
+      const invite = await createOnboardingInvite({
+        userId: createdUserId,
+        employeeId: created.id,
+        createdBy: req.user?.email,
+        purpose,
       });
+      const baseOrigin = resolvePortalBaseOrigin(req);
+      inviteUrl = buildInvitePortalUrl(baseOrigin, invite.rawToken);
+      inviteExpiresAt = invite.expiresAt.toISOString();
+
+      if (shouldSendInviteEmail) {
+        const recipient = created.personalEmail || created.email;
+        const [dept, desig] = await Promise.all([
+          prisma.department.findUnique({ where: { id: created.departmentId }, select: { name: true } }),
+          prisma.designation.findUnique({ where: { id: created.designationId }, select: { title: true } }),
+        ]);
+
+        emailDelivery = await sendOnboardingInviteEmail({
+          to: recipient,
+          candidateName: `${created.firstName} ${created.lastName}`.trim(),
+          employeeCode: created.employeeCode,
+          workEmail: created.email,
+          portalUrl: inviteUrl,
+          designation: desig?.title,
+          department: dept?.name,
+          joiningDate: created.joiningDate,
+          isPreboardingInvite: !isImmediateVerified,
+          inviteExpiresHours: DEFAULT_INVITE_TTL_HOURS,
+          purpose,
+        });
+      }
     }
 
     await recordAuditLog({
@@ -388,7 +453,7 @@ employeesRouter.post(
       action: "Employee Created & Login Provisioned",
       module: "Employees",
       recordId: created.id,
-      details: `Created ${created.firstName} ${created.lastName} (${created.employeeCode}) with linked login ${created.email}${emailDelivery?.sent ? ` — invite email sent to ${emailDelivery.recipient}` : ""}`,
+      details: `Created ${created.firstName} ${created.lastName} (${created.employeeCode}) with linked login ${created.email}${emailDelivery?.sent ? ` — activation invite email sent to ${emailDelivery.recipient}` : ""}`,
     });
 
     res.status(201).json({
@@ -396,6 +461,8 @@ employeesRouter.post(
       data: {
         employee: created,
         loginProvisioned: true,
+        inviteUrl,
+        inviteExpiresAt,
         emailDelivery,
       },
     });
@@ -558,7 +625,7 @@ employeesRouter.patch(
     if (status === "RESIGNED" || status === "TERMINATED") {
       await prisma.user.updateMany({
         where: { employeeId: id },
-        data: { isActive: false },
+        data: { isActive: false, tokenVersion: { increment: 1 } },
       });
     } else if (status === "ACTIVE" || status === "PROBATION") {
       await prisma.user.updateMany({
@@ -670,6 +737,70 @@ employeesRouter.delete(
   })
 );
 
+// Real file upload for Employee Document Vault (stores in Supabase/R2/DB via fileStorage)
+employeesRouter.post(
+  "/:id/documents/upload",
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const isHrOrAdmin = req.user ? hasPermission(req.user.role, "employees:write") : false;
+    if (!isHrOrAdmin && req.user?.employeeId !== id) {
+      throw new ApiError(403, "Insufficient permissions");
+    }
+
+    const { title, category, fileName, mimeType, dataUrl } = (req.body || {}) as {
+      title?: string;
+      category?: string;
+      fileName?: string;
+      mimeType?: string;
+      dataUrl?: string;
+    };
+
+    if (!title?.trim() || !fileName?.trim() || !dataUrl?.trim()) {
+      throw new ApiError(400, "title, fileName, and dataUrl are required");
+    }
+
+    const allowedCategories = new Set<DocumentCategory>([
+      "IDENTITY",
+      "ACADEMIC",
+      "EXPERIENCE",
+      "PAYROLL",
+      "COMPANY_POLICY",
+      "OTHER",
+    ]);
+    const docCategory: DocumentCategory =
+      category && allowedCategories.has(category as DocumentCategory)
+        ? (category as DocumentCategory)
+        : "OTHER";
+
+    const saved = await saveUploadedOnboardingFile({
+      req,
+      employeeId: id,
+      fileName: fileName.trim(),
+      mimeType: mimeType || "application/octet-stream",
+      dataUrl,
+    });
+
+    const formatSize = (bytes: number) => {
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    };
+
+    const doc = await prisma.employeeDocument.create({
+      data: {
+        employeeId: id,
+        title: title.trim(),
+        category: docCategory,
+        fileSize: formatSize(saved.sizeBytes),
+        fileType: mimeType || "application/octet-stream",
+        r2Key: saved.url,
+      },
+    });
+
+    res.status(201).json({ success: true, data: doc });
+  })
+);
+
 // Employee documents metadata
 employeesRouter.post(
   "/:id/documents",
@@ -706,18 +837,17 @@ employeesRouter.delete(
   })
 );
 
-function generateCredentialPassword(): string {
-  return `GA@${crypto.randomBytes(5).toString("base64url").slice(0, 8)}`;
-}
-
 async function dispatchEmployeeCredentialsForId(params: {
   employeeId: string;
+  baseOrigin: string;
+  createdBy?: string;
 }): Promise<{
   employeeId: string;
   employeeCode: string;
   recipient: string;
   sent: boolean;
   mode: string;
+  inviteUrl: string;
   reason?: string;
 }> {
   const emp = await prisma.employee.findUnique({
@@ -725,7 +855,7 @@ async function dispatchEmployeeCredentialsForId(params: {
     include: {
       department: { select: { name: true } },
       designation: { select: { title: true } },
-      user: { select: { id: true, email: true, isActive: true } },
+      user: { select: { id: true, email: true, isActive: true, inviteAcceptedAt: true } },
     },
   });
 
@@ -736,31 +866,42 @@ async function dispatchEmployeeCredentialsForId(params: {
     throw new ApiError(404, `No login account found for ${emp.employeeCode}`);
   }
 
-  const temporaryPassword = generateCredentialPassword();
-  const passwordHash = await hashPassword(temporaryPassword);
-
   await prisma.user.update({
     where: { id: emp.user.id },
     data: {
-      passwordHash,
       isActive: true,
       failedLoginAttempts: 0,
       lockedUntil: null,
     },
   });
 
+  const purpose = !emp.onboardingCompleted
+    ? "ONBOARDING_INVITE"
+    : emp.user.inviteAcceptedAt
+    ? "PASSWORD_SETUP"
+    : "PORTAL_ACTIVATION";
+
+  const invite = await createOnboardingInvite({
+    userId: emp.user.id,
+    employeeId: emp.id,
+    createdBy: params.createdBy,
+    purpose,
+  });
+
+  const inviteUrl = buildInvitePortalUrl(params.baseOrigin, invite.rawToken);
   const targetEmail = (emp.personalEmail || emp.email).trim();
   const delivery: EmailDeliveryResult = await sendOnboardingInviteEmail({
     to: targetEmail,
     candidateName: `${emp.firstName} ${emp.lastName}`.trim(),
     employeeCode: emp.employeeCode,
     workEmail: emp.user.email,
-    tempPassword: temporaryPassword,
     joiningDate: emp.joiningDate,
     department: emp.department?.name || emp.departmentId,
     designation: emp.designation?.title || emp.designationId,
-    portalUrl: env.APP_URL,
+    portalUrl: inviteUrl,
     isPreboardingInvite: !emp.onboardingCompleted,
+    inviteExpiresHours: DEFAULT_INVITE_TTL_HOURS,
+    purpose,
   });
 
   return {
@@ -769,11 +910,12 @@ async function dispatchEmployeeCredentialsForId(params: {
     recipient: delivery.recipient || targetEmail,
     sent: delivery.sent,
     mode: delivery.mode,
+    inviteUrl,
     reason: delivery.reason,
   };
 }
 
-// Bulk dispatch onboarding / portal credentials (defaults to pending / never-logged-in employees)
+// Bulk dispatch onboarding / portal activation links (defaults to pending / never-logged-in employees)
 employeesRouter.post(
   "/send-credentials-bulk",
   requirePermission("employees:write"),
@@ -802,10 +944,13 @@ employeesRouter.post(
       return emp.onboardingStatus !== "VERIFIED" || emp.user.lastLoginAt === null;
     });
 
+    const baseOrigin = resolvePortalBaseOrigin(req);
     const results: Awaited<ReturnType<typeof dispatchEmployeeCredentialsForId>>[] = [];
     for (const emp of eligible) {
       const r = await dispatchEmployeeCredentialsForId({
         employeeId: emp.id,
+        baseOrigin,
+        createdBy: req.user?.email,
       });
       results.push(r);
     }
@@ -815,9 +960,9 @@ employeesRouter.post(
 
     await recordAuditLog({
       req,
-      action: "Bulk Onboarding Credentials Dispatched",
+      action: "Bulk Onboarding Invites Dispatched",
       module: "Employees",
-      details: `Dispatched credentials (${mode}) to ${sentCount}/${results.length} employees (${failedCount} failed).`,
+      details: `Dispatched activation invites (${mode}) to ${sentCount}/${results.length} employees (${failedCount} failed).`,
     });
 
     res.json({
@@ -832,7 +977,7 @@ employeesRouter.post(
   })
 );
 
-// Single employee credential dispatch
+// Single employee activation link dispatch
 employeesRouter.post(
   "/:id/send-credentials",
   requirePermission("employees:write"),
@@ -840,14 +985,16 @@ employeesRouter.post(
     const id = String(req.params.id);
     const result = await dispatchEmployeeCredentialsForId({
       employeeId: id,
+      baseOrigin: resolvePortalBaseOrigin(req),
+      createdBy: req.user?.email,
     });
 
     await recordAuditLog({
       req,
-      action: "Employee Credentials Dispatched",
+      action: "Employee Activation Invite Dispatched",
       module: "Employees",
       recordId: id,
-      details: `Dispatched portal login credentials to ${result.employeeCode} (${result.recipient}) [${result.mode}]`,
+      details: `Dispatched single-use portal activation link to ${result.employeeCode} (${result.recipient}) [${result.mode}]`,
     });
 
     res.json({ success: true, data: result });

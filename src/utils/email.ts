@@ -17,12 +17,14 @@ export interface OnboardingInviteEmailInput {
   candidateName: string;
   employeeCode: string;
   workEmail: string;
-  tempPassword: string;
+  tempPassword?: string;
   portalUrl: string;
   designation?: string;
   department?: string;
   joiningDate?: string;
   isPreboardingInvite: boolean;
+  inviteExpiresHours?: number;
+  purpose?: "ONBOARDING_INVITE" | "PORTAL_ACTIVATION" | "PASSWORD_SETUP";
 }
 
 let cachedEtherealTransporter: Transporter | null = null;
@@ -208,30 +210,46 @@ export function extractSenderEmailAddress(): string {
 export async function sendOnboardingInviteEmail(
   input: OnboardingInviteEmailInput
 ): Promise<EmailDeliveryResult> {
-  const actionLabel = input.isPreboardingInvite
+  const isPasswordlessInvite = !input.tempPassword;
+  const expiryHours = input.inviteExpiresHours ?? 72;
+
+  const actionLabel = isPasswordlessInvite
+    ? input.purpose === "PASSWORD_SETUP"
+      ? "Set Your New Password"
+      : input.isPreboardingInvite
+      ? "Set Password & Complete Onboarding"
+      : "Set Password & Activate Account"
+    : input.isPreboardingInvite
     ? "Complete Your Onboarding"
     : "Sign In to Employee Portal";
   const idLabel = input.isPreboardingInvite ? "Candidate ID" : "Employee ID";
-  const subject = input.isPreboardingInvite
-    ? `Welcome to GA-HRMS — Complete Your Onboarding (${input.employeeCode})`
-    : `Welcome to GA-HRMS — Your Employee Portal Credentials (${input.employeeCode})`;
+  const subject =
+    input.purpose === "PASSWORD_SETUP"
+      ? `GA-HRMS — Reset Your Portal Password (${input.employeeCode})`
+      : input.isPreboardingInvite
+      ? `Welcome to GA-HRMS — Complete Your Onboarding (${input.employeeCode})`
+      : `Welcome to GA-HRMS — Activate Your Employee Portal (${input.employeeCode})`;
 
   const text = [
     `Hello ${input.candidateName},`,
     "",
-    input.isPreboardingInvite
-      ? "Your onboarding portal account has been created on GA-HRMS. Please log in to review your offer details, fill out your profile, and upload your verification documents."
-      : "Your employee portal account has been activated on GA-HRMS.",
+    input.purpose === "PASSWORD_SETUP"
+      ? "HR Operations has issued a secure single-use link to set a new password for your GA-HRMS portal account."
+      : input.isPreboardingInvite
+      ? "Your pre-boarding account is ready on GA-HRMS. Use your personal activation link below to set your password, review your offer details, and upload your verification documents."
+      : "Your official employee portal account has been created on GA-HRMS. Use your personal activation link below to set your password and sign in.",
     "",
     `${idLabel}: ${input.employeeCode}`,
     ...(input.designation ? [`Designation: ${input.designation}`] : []),
     ...(input.department ? [`Department: ${input.department}`] : []),
     ...(input.joiningDate ? [`Joining Date: ${input.joiningDate}`] : []),
-    `Portal URL: ${input.portalUrl}`,
     `Login Email: ${input.workEmail}`,
-    `Temporary Password: ${input.tempPassword}`,
+    ...(input.tempPassword ? [`Temporary Password: ${input.tempPassword}`] : []),
+    `Personal Activation Link: ${input.portalUrl}`,
     "",
-    "Please change your password after your first sign-in.",
+    isPasswordlessInvite
+      ? `For your security, this personal link expires in ${expiryHours} hours and can only be used once.`
+      : "Please change your password after your first sign-in.",
     "",
     "Regards,",
     "HR Operations • Gryphon Academy",
@@ -240,9 +258,11 @@ export async function sendOnboardingInviteEmail(
   const bodyHtml = `
     <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#4b5d6b;">
       ${
-        input.isPreboardingInvite
-          ? "Your pre-boarding account is ready. Please sign in to complete your onboarding profile and upload your KYC documents."
-          : "Your official employee portal account has been created and activated."
+        input.purpose === "PASSWORD_SETUP"
+          ? "HR Operations has generated a secure, single-use link for you to set a new password and access your GA-HRMS account."
+          : input.isPreboardingInvite
+          ? "Your pre-boarding account is ready. Click the button below to create your personal password, review your offer details, and upload your KYC documents."
+          : "Your official employee portal account is ready. Click the button below to create your password and access the portal."
       }
     </p>
     <div style="background:#f7f9fb;border:1px solid #dde3ea;border-radius:12px;padding:16px;font-size:13px;">
@@ -252,7 +272,11 @@ export async function sendOnboardingInviteEmail(
         ${input.department ? `<tr><td style="padding:4px 0;color:#697586;">Department</td><td style="padding:4px 0;font-weight:600;text-align:right;">${escapeHtml(input.department)}</td></tr>` : ""}
         ${input.joiningDate ? `<tr><td style="padding:4px 0;color:#697586;">Joining Date</td><td style="padding:4px 0;font-weight:600;text-align:right;">${escapeHtml(input.joiningDate)}</td></tr>` : ""}
         <tr><td style="padding:4px 0;color:#697586;">Login Email</td><td style="padding:4px 0;font-weight:600;text-align:right;font-family:monospace;">${escapeHtml(input.workEmail)}</td></tr>
-        <tr><td style="padding:4px 0;color:#697586;">Temporary Password</td><td style="padding:4px 0;font-weight:700;text-align:right;font-family:monospace;">${escapeHtml(input.tempPassword)}</td></tr>
+        ${
+          input.tempPassword
+            ? `<tr><td style="padding:4px 0;color:#697586;">Temporary Password</td><td style="padding:4px 0;font-weight:700;text-align:right;font-family:monospace;">${escapeHtml(input.tempPassword)}</td></tr>`
+            : `<tr><td style="padding:4px 0;color:#697586;">Access Security</td><td style="padding:4px 0;font-weight:600;text-align:right;color:#1f8476;">Single-use link (expires in ${expiryHours}h)</td></tr>`
+        }
       </table>
     </div>
   `;
@@ -267,7 +291,9 @@ export async function sendOnboardingInviteEmail(
       bodyHtml,
       ctaLabel: actionLabel,
       ctaUrl: input.portalUrl,
-      footerNote: "For security, please update your password after logging in.",
+      footerNote: isPasswordlessInvite
+        ? `This encrypted activation link is unique to ${input.candidateName}, expires in ${expiryHours} hours, and becomes invalid immediately after use.`
+        : "For security, please update your password after logging in.",
     }),
   });
 }
