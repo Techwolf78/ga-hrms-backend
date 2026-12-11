@@ -188,22 +188,25 @@ enum OnboardingSubmissionStatus {
 // AUTH & USERS
 // ----------------------------------------------------
 model User {
-  id           String    @id @default(cuid())
-  email        String    @unique
-  passwordHash String
-  name         String
-  role         UserRole  @default(EMPLOYEE)
-  avatar       String?
+  id                  String    @id @default(cuid())
+  email               String    @unique
+  passwordHash        String
+  name                String
+  role                UserRole  @default(EMPLOYEE)
+  avatar              String?
   isActive            Boolean   @default(true)
+  tokenVersion        Int       @default(0)
+  inviteAcceptedAt    DateTime?
   failedLoginAttempts Int       @default(0)
   lockedUntil         DateTime?
   lastLoginAt         DateTime?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 
-  employeeId String?    @unique
-  employee   Employee?  @relation(fields: [employeeId], references: [id])
+  employeeId String?            @unique
+  employee   Employee?          @relation(fields: [employeeId], references: [id])
   auditLogs  AuditLog[]
+  invites    OnboardingInvite[]
 }
 
 // ----------------------------------------------------
@@ -385,6 +388,7 @@ model Employee {
   appraisals         AppraisalReview[]  @relation("AppraisalEmployee")
   reviewedAppraisals AppraisalReview[]  @relation("AppraisalReviewer")
   dossiers           CandidateDossier[]
+  invites            OnboardingInvite[]
 }
 
 model EmployeeDocument {
@@ -855,5 +859,23 @@ model StoredFile {
   dataBase64 String
   r2Key      String?
   createdAt  DateTime @default(now())
+}
+
+model OnboardingInvite {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  employeeId String
+  employee   Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  tokenHash  String    @unique
+  purpose    String    @default("ONBOARDING_INVITE")
+  expiresAt  DateTime
+  usedAt     DateTime?
+  revokedAt  DateTime?
+  createdBy  String?
+  createdAt  DateTime  @default(now())
+
+  @@index([employeeId])
+  @@index([userId])
 }
 

@@ -28,6 +28,9 @@ services:
         condition: service_healthy
     ports:
       - "${PORT:-4000}:4000"
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
     environment:
       NODE_ENV: ${NODE_ENV:-production}
       PORT: 4000

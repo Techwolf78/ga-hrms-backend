@@ -15,6 +15,7 @@ import {
   sendOnboardingSubmittedEmails,
 } from "../../utils/email";
 import {
+  buildPublicApiFileUrl,
   readStoredOnboardingFile,
   saveUploadedOnboardingFile,
   verifyFileSignature,
@@ -31,28 +32,45 @@ import {
 
 export const onboardingRouter = Router();
 
-// Signed / bearer-authenticated file retrieval (before router-wide authenticate so <img> and <iframe> work seamlessly)
+// Signed (expiring) or bearer-authenticated file retrieval with ownership check
 onboardingRouter.get(
   "/files/:fileId",
   asyncHandler(async (req: Request, res: Response) => {
     const fileId = String(req.params.fileId);
     const sig = typeof req.query.sig === "string" ? req.query.sig : "";
+    const exp = typeof req.query.exp === "string" ? req.query.exp : "";
     const queryToken = typeof req.query.token === "string" ? req.query.token : "";
     const authHeader = req.headers.authorization;
     const bearerToken = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : queryToken;
 
-    let authorized = Boolean(sig && verifyFileSignature(fileId, sig));
-    if (!authorized && bearerToken) {
+    let authorizedBySig = Boolean(sig && exp && verifyFileSignature(fileId, sig, exp));
+    let jwtUser: ReturnType<typeof verifyToken> | null = null;
+
+    if (!authorizedBySig && bearerToken) {
       try {
-        verifyToken(bearerToken);
-        authorized = true;
+        const decoded = verifyToken(bearerToken);
+        const dbUser = await prisma.user.findUnique({
+          where: { id: decoded.userId },
+          select: { isActive: true, tokenVersion: true, role: true, employeeId: true },
+        });
+        if (
+          dbUser &&
+          dbUser.isActive &&
+          (typeof decoded.tv !== "number" || dbUser.tokenVersion === decoded.tv)
+        ) {
+          jwtUser = {
+            ...decoded,
+            role: dbUser.role,
+            employeeId: dbUser.employeeId,
+          };
+        }
       } catch {
-        authorized = false;
+        jwtUser = null;
       }
     }
 
-    if (!authorized) {
-      throw new ApiError(401, "Missing or invalid file access signature");
+    if (!authorizedBySig && !jwtUser) {
+      throw new ApiError(401, "Missing, invalid, or expired file access signature");
     }
 
     const stored = await readStoredOnboardingFile(fileId);
@@ -60,14 +78,26 @@ onboardingRouter.get(
       throw new ApiError(404, "Uploaded file not found");
     }
 
+    if (!authorizedBySig && jwtUser) {
+      const isHr = hasPermission(jwtUser.role, "employees:write");
+      if (!isHr && stored.employeeId && jwtUser.employeeId !== stored.employeeId) {
+        throw new ApiError(403, "Insufficient permissions to access this onboarding file");
+      }
+    }
+
+    const frameAncestors = [
+      "'self'",
+      ...env.CORS_ORIGIN.split(",").map((s) => s.trim()).filter(Boolean),
+    ].join(" ");
     res.removeHeader("X-Frame-Options");
+    res.setHeader("Content-Security-Policy", `frame-ancestors ${frameAncestors}`);
     res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
     res.setHeader("Content-Type", stored.mimeType || "application/octet-stream");
     res.setHeader(
       "Content-Disposition",
       `inline; filename="${stored.fileName.replace(/["\r\n]/g, "_")}"`
     );
-    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.setHeader("Cache-Control", "private, max-age=300");
     res.send(stored.buffer);
   })
 );
@@ -306,6 +336,40 @@ function ensureSelfOrHr(req: Request, employeeId: string): void {
   }
 }
 
+function ensureDossierEditable(req: Request, status?: string): void {
+  const isHr = req.user ? hasPermission(req.user.role, "employees:write") : false;
+  if (isHr) return;
+  if (status === "APPROVED") {
+    throw new ApiError(409, "Your onboarding dossier has already been approved and locked.");
+  }
+  if (status === "REJECTED") {
+    throw new ApiError(403, "This onboarding application has been closed.");
+  }
+  if (status === "SUBMITTED" || status === "RESUBMITTED") {
+    throw new ApiError(
+      409,
+      "Your onboarding dossier is currently under HR review and cannot be edited unless HR requests changes."
+    );
+  }
+}
+
+function refreshDossierDocumentUrls<T extends { uploadedDocuments?: unknown } | null>(
+  req: Request,
+  dossier: T
+): T {
+  if (!dossier || !Array.isArray(dossier.uploadedDocuments)) return dossier;
+  const refreshedDocs = dossier.uploadedDocuments.map((doc: any) => {
+    if (!doc || typeof doc !== "object") return doc;
+    const rawUrl = typeof doc.url === "string" ? doc.url : "";
+    const match = /\/api\/onboarding\/files\/([^/?#]+)/.exec(rawUrl);
+    if (match?.[1]) {
+      return { ...doc, url: buildPublicApiFileUrl(req, match[1]) };
+    }
+    return doc;
+  });
+  return { ...dossier, uploadedDocuments: refreshedDocs };
+}
+
 // --- CONFIG ---
 onboardingRouter.get(
   "/config",
@@ -391,11 +455,14 @@ onboardingRouter.post(
 onboardingRouter.get(
   "/dossiers",
   requirePermission("employees:write"),
-  asyncHandler(async (_req: Request, res: Response) => {
+  asyncHandler(async (req: Request, res: Response) => {
     const dossiers = await prisma.candidateDossier.findMany({
       orderBy: { lastSavedAt: "desc" },
     });
-    res.json({ success: true, data: dossiers });
+    res.json({
+      success: true,
+      data: dossiers.map((d) => refreshDossierDocumentUrls(req, d)),
+    });
   })
 );
 
@@ -408,7 +475,7 @@ onboardingRouter.get(
       where: { employeeId },
       orderBy: { lastSavedAt: "desc" },
     });
-    res.json({ success: true, data: dossier });
+    res.json({ success: true, data: refreshDossierDocumentUrls(req, dossier) });
   })
 );
 
@@ -421,6 +488,7 @@ onboardingRouter.patch(
 
     const { currentSectionId, formData, uploadedDocuments } = req.body;
     const existing = await prisma.candidateDossier.findFirst({ where: { employeeId } });
+    ensureDossierEditable(req, existing?.status);
 
     let dossier;
     if (existing) {
@@ -470,6 +538,12 @@ onboardingRouter.post(
     const employeeId = String(req.params.employeeId);
     ensureSelfOrHr(req, employeeId);
 
+    const existing = await prisma.candidateDossier.findFirst({
+      where: { employeeId },
+      select: { status: true },
+    });
+    ensureDossierEditable(req, existing?.status);
+
     const { fileName, mimeType, dataUrl } = req.body as {
       fileName: string;
       mimeType: string;
@@ -505,8 +579,8 @@ onboardingRouter.post(
     const { formData, uploadedDocuments } = req.body;
     const now = new Date();
     const existing = await prisma.candidateDossier.findFirst({ where: { employeeId } });
-    const isResubmission =
-      existing?.status === "CHANGES_REQUESTED" || existing?.status === "RESUBMITTED";
+    ensureDossierEditable(req, existing?.status);
+    const isResubmission = existing?.status === "CHANGES_REQUESTED";
     const nextDossierStatus = isResubmission ? "RESUBMITTED" : "SUBMITTED";
 
     let dossier;
@@ -707,7 +781,7 @@ onboardingRouter.post(
       if (decision === "REJECTED") {
         await tx.user.updateMany({
           where: { employeeId },
-          data: { isActive: false },
+          data: { isActive: false, tokenVersion: { increment: 1 } },
         });
       }
 

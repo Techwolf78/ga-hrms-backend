@@ -13,6 +13,14 @@ function isR2Configured(): boolean {
   );
 }
 
+function getSupabaseStorageConfig(): { url: string; key: string; bucket: string } | null {
+  const url = env.SUPABASE_URL.trim().replace(/\/+$/, "");
+  const key = (env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY).trim();
+  const bucket = (env.SUPABASE_STORAGE_BUCKET || "ga-hrms-files").trim();
+  if (!url || !key || !bucket) return null;
+  return { url, key, bucket };
+}
+
 function createR2Client(): S3Client {
   return new S3Client({
     region: "auto",
@@ -24,26 +32,34 @@ function createR2Client(): S3Client {
   });
 }
 
-export function signFileId(fileId: string): string {
+export function signFileId(fileId: string, expUnixSeconds?: number): string {
+  const payload = expUnixSeconds
+    ? `ga-hrms-file:${fileId}:${expUnixSeconds}`
+    : `ga-hrms-file:${fileId}`;
   return crypto
     .createHmac("sha256", env.JWT_SECRET)
-    .update(`ga-hrms-file:${fileId}`)
+    .update(payload)
     .digest("hex")
     .slice(0, 24);
 }
 
-export function verifyFileSignature(fileId: string, sig: string): boolean {
-  if (!sig) return false;
-  const expected = signFileId(fileId);
+export function verifyFileSignature(fileId: string, sig: string, expParam?: string): boolean {
+  if (!sig || !expParam) return false;
+  const exp = Number(expParam);
+  if (!Number.isFinite(exp) || Math.floor(Date.now() / 1000) > exp) {
+    return false;
+  }
+  const expected = signFileId(fileId, exp);
   if (expected.length !== sig.length) return false;
   return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig));
 }
 
-export function buildPublicApiFileUrl(req: Request, fileId: string): string {
+export function buildPublicApiFileUrl(req: Request, fileId: string, ttlSeconds = 3600): string {
   const proto = req.get("x-forwarded-proto")?.split(",")[0]?.trim() || req.protocol || "http";
   const host = req.get("x-forwarded-host")?.split(",")[0]?.trim() || req.get("host") || `localhost:${env.PORT}`;
-  const sig = signFileId(fileId);
-  return `${proto}://${host}/api/onboarding/files/${fileId}?sig=${sig}`;
+  const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+  const sig = signFileId(fileId, exp);
+  return `${proto}://${host}/api/onboarding/files/${fileId}?exp=${exp}&sig=${sig}`;
 }
 
 export async function saveUploadedOnboardingFile(params: {
@@ -69,6 +85,7 @@ export async function saveUploadedOnboardingFile(params: {
   let r2Key: string | null = null;
   let storedBase64 = rawBase64;
 
+  const supabaseCfg = !isR2Configured() ? getSupabaseStorageConfig() : null;
   if (isR2Configured()) {
     const safeName = params.fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
     r2Key = `onboarding/${params.employeeId}/${Date.now()}-${safeName}`;
@@ -81,6 +98,27 @@ export async function saveUploadedOnboardingFile(params: {
         ContentType: detectedMime,
       })
     );
+    storedBase64 = "";
+  } else if (supabaseCfg) {
+    const safeName = params.fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+    r2Key = `onboarding/${params.employeeId}/${Date.now()}-${safeName}`;
+    const uploadRes = await fetch(
+      `${supabaseCfg.url}/storage/v1/object/${encodeURIComponent(supabaseCfg.bucket)}/${r2Key}`,
+      {
+        method: "POST",
+        headers: {
+          apikey: supabaseCfg.key,
+          Authorization: `Bearer ${supabaseCfg.key}`,
+          "Content-Type": detectedMime,
+          "x-upsert": "true",
+        },
+        body: buffer,
+      }
+    );
+    if (!uploadRes.ok) {
+      const errText = await uploadRes.text().catch(() => "");
+      throw new Error(`Supabase Storage upload failed (${uploadRes.status}): ${errText || uploadRes.statusText}`);
+    }
     storedBase64 = "";
   }
 
@@ -109,6 +147,7 @@ export async function saveUploadedOnboardingFile(params: {
 }
 
 export async function readStoredOnboardingFile(fileId: string): Promise<{
+  employeeId: string | null;
   fileName: string;
   mimeType: string;
   buffer: Buffer;
@@ -118,6 +157,7 @@ export async function readStoredOnboardingFile(fileId: string): Promise<{
 
   if (file.dataBase64) {
     return {
+      employeeId: file.employeeId,
       fileName: file.fileName,
       mimeType: file.mimeType,
       buffer: Buffer.from(file.dataBase64, "base64"),
@@ -138,9 +178,31 @@ export async function readStoredOnboardingFile(fileId: string): Promise<{
       chunks.push(Buffer.from(chunk));
     }
     return {
+      employeeId: file.employeeId,
       fileName: file.fileName,
       mimeType: file.mimeType,
       buffer: Buffer.concat(chunks),
+    };
+  }
+
+  const supabaseCfg = !isR2Configured() ? getSupabaseStorageConfig() : null;
+  if (file.r2Key && supabaseCfg) {
+    const downloadRes = await fetch(
+      `${supabaseCfg.url}/storage/v1/object/authenticated/${encodeURIComponent(supabaseCfg.bucket)}/${file.r2Key}`,
+      {
+        headers: {
+          apikey: supabaseCfg.key,
+          Authorization: `Bearer ${supabaseCfg.key}`,
+        },
+      }
+    );
+    if (!downloadRes.ok) return null;
+    const arrayBuf = await downloadRes.arrayBuffer();
+    return {
+      employeeId: file.employeeId,
+      fileName: file.fileName,
+      mimeType: file.mimeType,
+      buffer: Buffer.from(arrayBuf),
     };
   }
 

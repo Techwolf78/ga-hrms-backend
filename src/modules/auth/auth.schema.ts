@@ -35,3 +35,17 @@ export const updateUserStatusSchema = z.object({
   isActive: z.boolean(),
 });
 
+export const verifyInviteQuerySchema = z.object({
+  token: z.string().trim().min(16, "Invalid invitation link").max(256),
+});
+
+export const acceptInviteSchema = z.object({
+  token: z.string().trim().min(16, "Invalid invitation link").max(256),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .max(128, "Password is too long")
+    .regex(/[A-Za-z]/, "Password must include at least one letter")
+    .regex(/[0-9]/, "Password must include at least one number"),
+});
+

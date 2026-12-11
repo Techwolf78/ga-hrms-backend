@@ -7,13 +7,16 @@ import { ApiError } from "../../utils/apiError";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { recordAuditLog } from "../../utils/audit";
 import { signToken } from "../../utils/jwt";
+import { hashInviteToken, maskEmailAddress } from "../../utils/inviteToken";
 import { hashPassword, verifyPassword } from "../../utils/password";
 import {
+  acceptInviteSchema,
   adminResetPasswordSchema,
   changePasswordSchema,
   loginSchema,
   updateUserRoleSchema,
   updateUserStatusSchema,
+  verifyInviteQuerySchema,
 } from "./auth.schema";
 
 export const authRouter = Router();
@@ -101,6 +104,7 @@ authRouter.post("/login", loginRateLimiter, validate({ body: loginSchema }), asy
       email: user.email,
       role: user.role,
       employeeId: user.employeeId,
+      tv: user.tokenVersion,
     },
     rememberMe ? "30d" : "8h"
   );
@@ -156,6 +160,12 @@ authRouter.get("/me", authenticate, asyncHandler(async (req: Request, res: Respo
 }));
 
 authRouter.post("/logout", authenticate, asyncHandler(async (req: Request, res: Response) => {
+  if (req.user?.userId) {
+    await prisma.user.update({
+      where: { id: req.user.userId },
+      data: { tokenVersion: { increment: 1 } },
+    });
+  }
   await recordAuditLog({
     req,
     action: "User Logout",
@@ -187,10 +197,24 @@ authRouter.post(
     }
 
     const passwordHash = await hashPassword(newPassword);
-    await prisma.user.update({
+    const updatedUser = await prisma.user.update({
       where: { id: user.id },
-      data: { passwordHash },
+      data: {
+        passwordHash,
+        tokenVersion: { increment: 1 },
+      },
     });
+
+    const refreshedToken = signToken(
+      {
+        userId: updatedUser.id,
+        email: updatedUser.email,
+        role: updatedUser.role,
+        employeeId: updatedUser.employeeId,
+        tv: updatedUser.tokenVersion,
+      },
+      "8h"
+    );
 
     await recordAuditLog({
       req,
@@ -200,7 +224,7 @@ authRouter.post(
       details: `User ${user.email} updated their password`,
     });
 
-    res.json({ success: true, data: { updated: true } });
+    res.json({ success: true, data: { updated: true, token: refreshedToken } });
   })
 );
 
@@ -231,6 +255,7 @@ authRouter.post(
         passwordHash,
         failedLoginAttempts: 0,
         lockedUntil: null,
+        tokenVersion: { increment: 1 },
       },
       select: { id: true, email: true, name: true },
     });
@@ -278,7 +303,10 @@ authRouter.patch(
     const { role } = req.body;
     const updated = await prisma.user.update({
       where: { id },
-      data: { role },
+      data: {
+        role,
+        tokenVersion: { increment: 1 },
+      },
       select: { id: true, email: true, name: true, role: true, isActive: true },
     });
 
@@ -304,7 +332,10 @@ authRouter.patch(
     const { isActive } = req.body as { isActive: boolean };
     const updated = await prisma.user.update({
       where: { id },
-      data: { isActive },
+      data: {
+        isActive,
+        ...(!isActive ? { tokenVersion: { increment: 1 } } : {}),
+      },
       select: { id: true, email: true, name: true, role: true, isActive: true },
     });
 
@@ -317,5 +348,183 @@ authRouter.patch(
     });
 
     res.json({ success: true, data: updated });
+  })
+);
+
+const inviteRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many invitation verification attempts. Please try again in a minute.",
+  },
+});
+
+async function loadValidatedInvite(rawToken: string) {
+  const tokenHash = hashInviteToken(rawToken);
+  const invite = await prisma.onboardingInvite.findUnique({
+    where: { tokenHash },
+    include: {
+      user: {
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          role: true,
+          avatar: true,
+          isActive: true,
+          employeeId: true,
+          tokenVersion: true,
+        },
+      },
+      employee: {
+        include: {
+          department: { select: { name: true } },
+          designation: { select: { title: true } },
+        },
+      },
+    },
+  });
+
+  if (!invite) {
+    throw new ApiError(404, "This invitation link is invalid.");
+  }
+  if (invite.revokedAt) {
+    throw new ApiError(
+      410,
+      "This invitation link has been superseded by a newer invite. Please check your latest email or contact HR."
+    );
+  }
+  if (invite.usedAt) {
+    throw new ApiError(
+      410,
+      "This invitation link has already been used. Please sign in with your email and password."
+    );
+  }
+  if (invite.expiresAt <= new Date()) {
+    throw new ApiError(
+      410,
+      "This invitation link has expired. Please ask HR Operations to resend a fresh link."
+    );
+  }
+  if (!invite.user.isActive) {
+    throw new ApiError(403, "This account has been deactivated. Please contact HR Operations.");
+  }
+
+  return invite;
+}
+
+// Public: verify single-use onboarding / activation invite token
+authRouter.get(
+  "/invite/verify",
+  inviteRateLimiter,
+  validate({ query: verifyInviteQuerySchema }),
+  asyncHandler(async (req: Request, res: Response) => {
+    const token = String(req.query.token || "");
+    const invite = await loadValidatedInvite(token);
+
+    res.json({
+      success: true,
+      data: {
+        valid: true,
+        purpose: invite.purpose,
+        expiresAt: invite.expiresAt.toISOString(),
+        candidate: {
+          employeeId: invite.employee.id,
+          employeeCode: invite.employee.employeeCode,
+          firstName: invite.employee.firstName,
+          lastName: invite.employee.lastName,
+          designation: invite.employee.designation?.title || "",
+          department: invite.employee.department?.name || "",
+          joiningDate: invite.employee.joiningDate,
+          maskedWorkEmail: maskEmailAddress(invite.user.email),
+          onboardingCompleted: invite.employee.onboardingCompleted,
+        },
+      },
+    });
+  })
+);
+
+// Public: accept invite, set own password, mark token used, and issue scoped JWT
+authRouter.post(
+  "/invite/accept",
+  inviteRateLimiter,
+  validate({ body: acceptInviteSchema }),
+  asyncHandler(async (req: Request, res: Response) => {
+    const { token: rawToken, password } = req.body as { token: string; password: string };
+    const invite = await loadValidatedInvite(rawToken);
+    const passwordHash = await hashPassword(password);
+    const now = new Date();
+
+    const updatedUser = await prisma.$transaction(async (tx) => {
+      // Atomic single-use claim prevents race conditions on double submit
+      const claimed = await tx.onboardingInvite.updateMany({
+        where: {
+          id: invite.id,
+          usedAt: null,
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: { usedAt: now },
+      });
+
+      if (claimed.count !== 1) {
+        throw new ApiError(
+          410,
+          "This invitation link has already been used or expired. Please sign in or request a new invite."
+        );
+      }
+
+      return tx.user.update({
+        where: { id: invite.user.id },
+        data: {
+          passwordHash,
+          inviteAcceptedAt: now,
+          lastLoginAt: now,
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+          tokenVersion: { increment: 1 },
+        },
+      });
+    });
+
+    const authToken = signToken(
+      {
+        userId: updatedUser.id,
+        email: updatedUser.email,
+        role: updatedUser.role,
+        employeeId: updatedUser.employeeId,
+        tv: updatedUser.tokenVersion,
+      },
+      "8h"
+    );
+
+    await recordAuditLog({
+      req,
+      action: "Onboarding Invite Accepted",
+      module: "Authentication",
+      recordId: updatedUser.id,
+      details: `${updatedUser.email} (${invite.employee.employeeCode}) activated account via single-use invite token`,
+    });
+
+    res.json({
+      success: true,
+      data: {
+        token: authToken,
+        redirectTo: invite.employee.onboardingCompleted ? "/dashboard" : "/onboarding",
+        user: {
+          id: updatedUser.id,
+          name: updatedUser.name,
+          email: updatedUser.email,
+          role: updatedUser.role,
+          avatar: updatedUser.avatar ?? "",
+          employeeId: updatedUser.employeeId,
+          designation: invite.employee.designation?.title,
+          department: invite.employee.department?.name,
+        },
+      },
+    });
   })
 );
