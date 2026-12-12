@@ -1000,3 +1000,46 @@ employeesRouter.post(
     res.json({ success: true, data: result });
   })
 );
+
+employeesRouter.post(
+  "/:id/avatar/upload",
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const isHrOrAdmin = req.user ? hasPermission(req.user.role, "employees:write") : false;
+    if (!isHrOrAdmin && req.user?.employeeId !== id) {
+      throw new ApiError(403, "Insufficient permissions");
+    }
+
+    const { fileName, mimeType, dataUrl } = (req.body || {}) as {
+      fileName?: string;
+      mimeType?: string;
+      dataUrl?: string;
+    };
+
+    if (!dataUrl?.trim()) {
+      throw new ApiError(400, "dataUrl is required");
+    }
+
+    const saved = await saveUploadedOnboardingFile({
+      req,
+      employeeId: id,
+      fileName: fileName?.trim() || `avatar-${Date.now()}.jpg`,
+      mimeType: mimeType || "image/jpeg",
+      dataUrl,
+      folderPrefix: "avatars",
+    });
+
+    await prisma.employee.update({
+      where: { id },
+      data: { avatar: saved.url },
+    });
+
+    res.status(201).json({
+      success: true,
+      data: {
+        id: saved.id,
+        url: saved.url,
+      },
+    });
+  })
+);
