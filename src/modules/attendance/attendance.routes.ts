@@ -7,6 +7,7 @@ import { validate } from "../../middleware/validate";
 import { ApiError } from "../../utils/apiError";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { recordAuditLog } from "../../utils/audit";
+import { saveUploadedOnboardingFile } from "../../utils/fileStorage";
 import { getOrSetCache, invalidateCache } from "../../utils/cache";
 import { emitDataChange } from "../../utils/eventBus";
 import { evaluateGryphonAttendance } from "./attendance.rules";
@@ -904,6 +905,40 @@ attendanceRouter.post(
     res.json({
       success: true,
       data: { totalChecked: records.length, updatedCount },
+    });
+  })
+);
+
+attendanceRouter.post(
+  "/selfie-upload",
+  asyncHandler(async (req: Request, res: Response) => {
+    const { employeeId, fileName, mimeType, dataUrl } = (req.body || {}) as {
+      employeeId?: string;
+      fileName?: string;
+      mimeType?: string;
+      dataUrl?: string;
+    };
+
+    if (!dataUrl?.trim()) {
+      throw new ApiError(400, "dataUrl is required");
+    }
+
+    const resolvedEmpId = employeeId || req.user?.employeeId || req.user?.userId || "unknown";
+    const saved = await saveUploadedOnboardingFile({
+      req,
+      employeeId: resolvedEmpId,
+      fileName: fileName?.trim() || `selfie-${Date.now()}.jpg`,
+      mimeType: mimeType || "image/jpeg",
+      dataUrl,
+      folderPrefix: "attendance-selfies",
+    });
+
+    res.status(201).json({
+      success: true,
+      data: {
+        id: saved.id,
+        url: saved.url,
+      },
     });
   })
 );

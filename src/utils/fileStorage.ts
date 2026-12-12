@@ -68,6 +68,7 @@ export async function saveUploadedOnboardingFile(params: {
   fileName: string;
   mimeType: string;
   dataUrl: string;
+  folderPrefix?: string;
 }): Promise<{ id: string; url: string; r2Key: string | null; sizeBytes: number }> {
   const base64Match = /^data:([^;]+);base64,(.+)$/i.exec(params.dataUrl.trim());
   const rawBase64 = base64Match ? base64Match[2] : params.dataUrl.trim();
@@ -88,7 +89,8 @@ export async function saveUploadedOnboardingFile(params: {
   const supabaseCfg = !isR2Configured() ? getSupabaseStorageConfig() : null;
   if (isR2Configured()) {
     const safeName = params.fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
-    r2Key = `onboarding/${params.employeeId}/${Date.now()}-${safeName}`;
+    const prefix = params.folderPrefix || "onboarding";
+    r2Key = `${prefix}/${params.employeeId}/${Date.now()}-${safeName}`;
     const s3 = createR2Client();
     await s3.send(
       new PutObjectCommand({
@@ -101,7 +103,8 @@ export async function saveUploadedOnboardingFile(params: {
     storedBase64 = "";
   } else if (supabaseCfg) {
     const safeName = params.fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
-    r2Key = `onboarding/${params.employeeId}/${Date.now()}-${safeName}`;
+    const prefix = params.folderPrefix || "onboarding";
+    r2Key = `${prefix}/${params.employeeId}/${Date.now()}-${safeName}`;
     const uploadRes = await fetch(
       `${supabaseCfg.url}/storage/v1/object/${encodeURIComponent(supabaseCfg.bucket)}/${r2Key}`,
       {
