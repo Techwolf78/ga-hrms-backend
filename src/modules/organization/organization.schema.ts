@@ -26,6 +26,7 @@ export const updateSettingsSchema = z.object({
   workingDaysPerWeek: z.number().int().min(1).max(7).optional(),
   dailyStandardHours: z.number().min(1).max(24).optional(),
   gracePeriodMinutes: z.number().int().min(0).max(180).optional(),
+  attendancePolicy: z.record(z.string(), z.unknown()).optional(),
   payrollCycleDay: z.number().int().min(1).max(31).optional(),
   epfEnabled: z.boolean().optional(),
   esicEnabled: z.boolean().optional(),
