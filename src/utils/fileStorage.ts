@@ -115,6 +115,7 @@ export async function saveUploadedOnboardingFile(params: {
           "Content-Type": detectedMime,
           "x-upsert": "true",
         },
+        signal: AbortSignal.timeout(15000),
         body: buffer,
       }
     );
@@ -197,6 +198,7 @@ export async function readStoredOnboardingFile(fileId: string): Promise<{
           apikey: supabaseCfg.key,
           Authorization: `Bearer ${supabaseCfg.key}`,
         },
+        signal: AbortSignal.timeout(15000),
       }
     );
     if (!downloadRes.ok) return null;
