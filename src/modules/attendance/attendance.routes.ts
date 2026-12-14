@@ -213,11 +213,13 @@ attendanceRouter.post(
         const dayKeys = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
         const dayKey = dayKeys[new Date(`${dateStr}T00:00:00Z`).getUTCDay()] || "MON";
         const dayCfg = policy?.daySchedules?.[dayKey];
-        const shiftStartStr = dayCfg?.startTime || emp.shift.startTime || "10:00";
-        const graceMins = companySettings?.gracePeriodMinutes ?? emp.shift.gracePeriodMinutes ?? 15;
-        const shiftStart = parseTimeToMinutes(shiftStartStr);
+        const shiftStartStr = dayCfg?.startTime || emp.shift.startTime || "";
+        const graceMins = companySettings?.gracePeriodMinutes ?? 0;
         const punchMins = parseTimeToMinutes(timeStr);
-        const lateMinutes = body.type === "IN" && punchMins > shiftStart + graceMins ? punchMins - shiftStart : 0;
+        const lateMinutes =
+          body.type === "IN" && shiftStartStr && punchMins > parseTimeToMinutes(shiftStartStr) + graceMins
+            ? punchMins - parseTimeToMinutes(shiftStartStr)
+            : 0;
 
         let status: AttendanceStatus = "PRESENT";
         if (lateMinutes > 0) {
