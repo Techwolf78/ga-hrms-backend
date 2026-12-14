@@ -977,6 +977,48 @@ employeesRouter.post(
   })
 );
 
+// Send a test onboarding/credentials email to a developer address
+employeesRouter.post(
+  "/test-email",
+  requirePermission("employees:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as {
+      to?: string;
+      fullName?: string;
+      employeeCode?: string;
+      department?: string;
+      designation?: string;
+    };
+
+    const to = typeof body.to === "string" ? body.to.trim() : "";
+    if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+      throw new ApiError(400, "A valid recipient email address is required");
+    }
+
+    const portalOrigin = resolvePortalBaseOrigin(req);
+    const delivery = await sendOnboardingInviteEmail({
+      to,
+      candidateName: body.fullName?.trim() || "Developer Test",
+      employeeCode: body.employeeCode?.trim() || "GA-TEST",
+      workEmail: to,
+      tempPassword: "TestPassword@123",
+      portalUrl: `${portalOrigin}/activate?token=test-preview-token`,
+      department: body.department?.trim() || "Information Technology",
+      designation: body.designation?.trim() || "Software Engineer",
+      isPreboardingInvite: true,
+      purpose: "PORTAL_ACTIVATION",
+    });
+
+    res.json({
+      success: delivery.sent,
+      data: {
+        to,
+        ...delivery,
+      },
+    });
+  })
+);
+
 // Single employee activation link dispatch
 employeesRouter.post(
   "/:id/send-credentials",
