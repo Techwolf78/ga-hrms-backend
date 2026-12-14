@@ -241,6 +241,7 @@ model CompanySettings {
   workingDaysPerWeek Int     @default(5)
   dailyStandardHours Float   @default(9)
   gracePeriodMinutes Int     @default(15)
+  attendancePolicy   Json?
   payrollCycleDay    Int     @default(1)
   epfEnabled         Boolean @default(true)
   esicEnabled        Boolean @default(true)

@@ -205,11 +205,26 @@ attendanceRouter.post(
       });
 
       if (!existing) {
-        // Leave Policy 2027: 10:00 AM shift start + 5 min grace (late after 10:05 AM)
-        const shiftStart = parseTimeToMinutes("10:00");
+        const companySettings = await prisma.companySettings.findFirst();
+        const policy = (companySettings?.attendancePolicy as {
+          lateMarkAllowedTill?: string;
+          daySchedules?: Record<string, { enabled?: boolean; startTime?: string; endTime?: string }>;
+        } | null) ?? null;
+        const dayKeys = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+        const dayKey = dayKeys[new Date(`${dateStr}T00:00:00Z`).getUTCDay()] || "MON";
+        const dayCfg = policy?.daySchedules?.[dayKey];
+        const shiftStartStr = dayCfg?.startTime || emp.shift.startTime || "10:00";
+        const graceMins = companySettings?.gracePeriodMinutes ?? emp.shift.gracePeriodMinutes ?? 15;
+        const shiftStart = parseTimeToMinutes(shiftStartStr);
         const punchMins = parseTimeToMinutes(timeStr);
-        const lateMinutes = body.type === "IN" && punchMins > shiftStart + 5 ? punchMins - shiftStart : 0;
-        const status: AttendanceStatus = lateMinutes > 0 ? "LATE" : "PRESENT";
+        const lateMinutes = body.type === "IN" && punchMins > shiftStart + graceMins ? punchMins - shiftStart : 0;
+
+        let status: AttendanceStatus = "PRESENT";
+        if (lateMinutes > 0) {
+          const cutoffStr = policy?.lateMarkAllowedTill?.trim();
+          const cutoffMins = cutoffStr ? parseTimeToMinutes(cutoffStr) : null;
+          status = cutoffMins !== null && punchMins > cutoffMins ? "HALF_DAY" : "LATE";
+        }
 
         return tx.attendanceRecord.create({
           data: {
