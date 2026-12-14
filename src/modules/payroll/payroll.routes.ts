@@ -52,6 +52,108 @@ payrollRouter.get(
   })
 );
 
+// Preview monthly payroll register (21 columns) from DB
+payrollRouter.get(
+  "/preview",
+  requirePermission("payroll:run"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const rawMonth = typeof req.query.month === "string" ? req.query.month : "";
+    const month = /^\d{4}-\d{2}$/.test(rawMonth)
+      ? rawMonth
+      : new Date().toISOString().slice(0, 7);
+
+    const [yearNum, monthNum] = month.split("-").map(Number);
+    const monthDays = new Date(yearNum, monthNum, 0).getDate() || 30;
+
+    const [employees, salaryStructures, attendanceRecords] = await Promise.all([
+      prisma.employee.findMany({
+        orderBy: { employeeCode: "asc" },
+      }),
+      prisma.salaryStructure.findMany(),
+      prisma.attendanceRecord.findMany({
+        where: {
+          date: {
+            startsWith: month,
+          },
+        },
+      }),
+    ]);
+
+    const salaryMap = new Map(salaryStructures.map((s) => [s.employeeId, s]));
+    const attendanceByEmp = new Map<string, typeof attendanceRecords>();
+    for (const rec of attendanceRecords) {
+      const list = attendanceByEmp.get(rec.employeeId) || [];
+      list.push(rec);
+      attendanceByEmp.set(rec.employeeId, list);
+    }
+
+    const rows = employees.map((emp) => {
+      const s = salaryMap.get(emp.id);
+      const gross = s?.monthlyCtc ?? emp.monthlyCtc ?? 0;
+      const ctc = emp.annualCtc ?? gross * 12;
+
+      const empAtt = attendanceByEmp.get(emp.id) || [];
+      const presentDays =
+        empAtt.length > 0
+          ? empAtt.filter((a) => a.status === "PRESENT" || a.status === "HALF_DAY").length
+          : monthDays;
+
+      const payableAsPerAttendance =
+        monthDays > 0 ? Math.round((gross / monthDays) * presentDays) : gross;
+
+      const basic = s?.basic ?? Math.round(gross * 0.5);
+      const hra = s?.hra ?? Math.round(gross * 0.3);
+      const specialAllowance = s?.specialAllowance ?? Math.max(0, gross - basic - hra);
+      const incentive = emp.performanceBonusAmount ?? 0;
+      const grossSalary = payableAsPerAttendance + incentive;
+
+      const pt = s?.professionalTax ?? (gross > 10000 ? 200 : 0);
+      const pfWages = basic + specialAllowance;
+      const pf = s?.pfEmployee ?? Math.round(Math.min(pfWages, 25000) * 0.12);
+      const esic = gross / 2 <= 21000 ? Math.round(gross * 0.0075) : 0;
+      const tds = s?.tdsMonthly ?? 0;
+      const deduction = 0;
+      const totalDeduction = pt + esic + pf + tds + deduction;
+      const netSalaryPayable = Math.max(0, grossSalary - totalDeduction);
+
+      return {
+        employeeId: emp.id,
+        employeeCode: emp.employeeCode,
+        name: `${emp.firstName} ${emp.lastName}`.trim(),
+        avatar: emp.avatar || "",
+        gender: emp.gender,
+        status: emp.status,
+        ctc,
+        gross,
+        monthDays,
+        presentDays,
+        payableAsPerAttendance,
+        basic,
+        hra,
+        specialAllowance,
+        incentive,
+        grossSalary,
+        pt,
+        esic,
+        pf,
+        tds,
+        deduction,
+        totalDeduction,
+        netSalaryPayable,
+      };
+    });
+
+    res.json({
+      success: true,
+      data: {
+        month,
+        monthDays,
+        rows,
+      },
+    });
+  })
+);
+
 // Update salary structure
 payrollRouter.put(
   "/salary-structures/:employeeId",
