@@ -49,6 +49,7 @@ async function requestMicrosoftToken(bodyParams: Record<string, string>): Promis
   const res = await fetch(`${getTenantAuthority()}/token`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    signal: AbortSignal.timeout(10000),
     body: new URLSearchParams({
       client_id: env.AZURE_CLIENT_ID.trim(),
       client_secret: env.AZURE_CLIENT_SECRET.trim(),
@@ -78,6 +79,7 @@ export async function fetchOutlookProfile(accessToken: string): Promise<{
 }> {
   const res = await fetch(`${GRAPH_BASE}/me`, {
     headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(10000),
   });
   const data = (await res.json()) as {
     mail?: string;
@@ -155,6 +157,7 @@ export async function sendMailViaOutlook(params: {
       Authorization: `Bearer ${sender.accessToken}`,
       "Content-Type": "application/json",
     },
+    signal: AbortSignal.timeout(10000),
     body: JSON.stringify({
       message: {
         subject: params.subject,

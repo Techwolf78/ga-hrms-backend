@@ -138,6 +138,7 @@ export async function deliverEmail(params: {
           Authorization: `Bearer ${env.SMTP_PASS}`,
           "Content-Type": "application/json",
         },
+        signal: AbortSignal.timeout(10000),
         body: JSON.stringify({
           from,
           to: [recipient],

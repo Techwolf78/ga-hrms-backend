@@ -40,6 +40,13 @@ app.use(
   })
 );
 app.use(express.json({ limit: "12mb" }));
+app.use((req, res, next) => {
+  if (!req.path.startsWith("/api/events/stream")) {
+    req.setTimeout(30000);
+    res.setTimeout(30000);
+  }
+  next();
+});
 app.use(morgan(env.NODE_ENV === "production" ? "combined" : "dev"));
 
 app.get(
