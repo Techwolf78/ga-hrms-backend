@@ -129,7 +129,43 @@ export async function deliverEmail(params: {
   }
 
   try {
-    // Send via configured SMTP (AWS SES) or local Ethereal dev preview
+    // Use Resend HTTPS API when configured (avoids outbound SMTP port 587 blocks on Render free tier)
+    if (env.SMTP_HOST === "smtp.resend.com" && env.SMTP_PASS.startsWith("re_")) {
+      const from = env.EMAIL_FROM || "GA-HRMS <hrms@gryphonacademy.co.in>";
+      const res = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${env.SMTP_PASS}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from,
+          to: [recipient],
+          subject: params.subject,
+          html: params.html,
+          text: params.text,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { id?: string; message?: string };
+      if (!res.ok) {
+        return {
+          sent: false,
+          mode: "smtp",
+          recipient,
+          sender: from,
+          reason: json.message || `Resend API error (${res.status})`,
+        };
+      }
+      return {
+        sent: true,
+        mode: "smtp",
+        recipient,
+        sender: from,
+        messageId: json.id,
+      };
+    }
+
+    // Send via configured SMTP or local Ethereal dev preview
     const transportInfo = await getTransporter();
     if (!transportInfo) {
       return {

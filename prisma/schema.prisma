@@ -711,6 +711,25 @@ enum AppraisalCycleStatus {
   CLOSED
 }
 
+enum KraTemplateScope {
+  ORGANIZATION
+  DEPARTMENT
+  DESIGNATION
+}
+
+enum KraTemplateStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+enum KraAssignmentStatus {
+  DRAFT
+  PUBLISHED
+  ACKNOWLEDGED
+  LOCKED
+}
+
 enum AppraisalWorkflowStatus {
   NOT_STARTED
   SELF_ASSESSMENT_PENDING
@@ -721,6 +740,20 @@ enum AppraisalWorkflowStatus {
   RETURNED
   APPROVED
   PUBLISHED
+}
+
+model KraTemplate {
+  id            String            @id @default(cuid())
+  name          String
+  description   String            @default("")
+  scope         KraTemplateScope  @default(DEPARTMENT)
+  departmentId  String?
+  designationId String?
+  status        KraTemplateStatus @default(DRAFT)
+  items         Json              @default("[]")
+  createdBy     String?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
 }
 
 model AppraisalCycle {
@@ -744,13 +777,21 @@ model AppraisalCycle {
 }
 
 model EmployeeKraAssignment {
-  id         String         @id @default(cuid())
-  employeeId String
-  cycleId    String
-  cycle      AppraisalCycle @relation(fields: [cycleId], references: [id], onDelete: Cascade)
-  items      Json           @default("[]")
-  createdAt  DateTime       @default(now())
-  updatedAt  DateTime       @updatedAt
+  id                String              @id @default(cuid())
+  employeeId        String
+  cycleId           String
+  cycle             AppraisalCycle      @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  version           Int                 @default(1)
+  status            KraAssignmentStatus @default(DRAFT)
+  templateId        String?
+  effectiveFrom     String?
+  effectiveTo       String?
+  acknowledgedAt    String?
+  clarificationNote String?
+  items             Json                @default("[]")
+  history           Json                @default("[]")
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
 
   @@unique([employeeId, cycleId])
 }
@@ -764,6 +805,7 @@ model EmployeeAppraisalRecord {
   departmentId     String
   designationTitle String
   status           AppraisalWorkflowStatus @default(NOT_STARTED)
+  kraSnapshot      Json?
   workflowSteps       Json                    @default("[]")
   assessments         Json                    @default("[]")
   selfAssessmentDraft Json?
