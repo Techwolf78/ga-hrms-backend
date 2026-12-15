@@ -313,6 +313,55 @@ payrollRouter.post(
   })
 );
 
+payrollRouter.post(
+  "/undo",
+  requirePermission("org:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const { month } = req.body as { month?: string };
+    if (!month || !/^\d{4}-\d{2}$/.test(month)) {
+      throw new ApiError(400, "Valid month (YYYY-MM) is required");
+    }
+    const records = await prisma.payrollRecord.findMany({ where: { month }, select: { id: true } });
+    const recordIds = records.map((r) => r.id);
+    await prisma.$transaction([
+      prisma.payslip.deleteMany({ where: { payrollRecordId: { in: recordIds } } }),
+      prisma.payrollRecord.deleteMany({ where: { month } }),
+    ]);
+    await recordAuditLog({ req, action: "Payroll Run Undone", module: "Payroll", details: `Undid payroll run for ${month} (${recordIds.length} records)` });
+    res.json({ success: true, data: { undoneCount: recordIds.length, month } });
+  })
+);
+
+payrollRouter.get(
+  "/holds",
+  asyncHandler(async (req: Request, res: Response) => {
+    const month = typeof req.query.month === "string" ? req.query.month.trim() : "";
+    if (!month) {
+      res.json({ success: true, data: { heldEmployeeIds: [] } });
+      return;
+    }
+    const holds = await prisma.payrollHold.findMany({ where: { month }, select: { employeeId: true } });
+    res.json({ success: true, data: { heldEmployeeIds: holds.map((h) => h.employeeId) } });
+  })
+);
+
+payrollRouter.post(
+  "/holds",
+  requirePermission("org:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const { month, employeeIds, hold } = req.body as { month?: string; employeeIds?: string[]; hold?: boolean };
+    if (!month || !Array.isArray(employeeIds) || typeof hold !== "boolean") {
+      throw new ApiError(400, "month, employeeIds[], and hold (boolean) are required");
+    }
+    if (hold) {
+      await prisma.payrollHold.createMany({ data: employeeIds.map((employeeId) => ({ month, employeeId })), skipDuplicates: true });
+    } else {
+      await prisma.payrollHold.deleteMany({ where: { month, employeeId: { in: employeeIds } } });
+    }
+    res.json({ success: true, data: { month, employeeIds, hold } });
+  })
+);
+
 // Update payroll record status
 payrollRouter.patch(
   "/records/:id/status",
