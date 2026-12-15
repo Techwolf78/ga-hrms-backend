@@ -965,3 +965,32 @@ attendanceRouter.post(
   })
 );
 
+attendanceRouter.post(
+  "/admin-override",
+  requirePermission("org:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const { employeeId, date, status } = req.body as {
+      employeeId?: string;
+      date?: string;
+      status?: string;
+    };
+    const allowedStatuses = ["PRESENT", "LATE", "HALF_DAY", "ABSENT", "LEAVE", "HOLIDAY", "WEEK_OFF"];
+    if (!employeeId || !date || !status || !allowedStatuses.includes(status)) {
+      throw new ApiError(400, "Valid employeeId, date (YYYY-MM-DD), and status are required");
+    }
+    const emp = await prisma.employee.findUnique({ where: { id: employeeId }, select: { shiftId: true } });
+    const fallbackShift = emp?.shiftId ? null : await prisma.shift.findFirst({ select: { id: true } });
+    const shiftId = emp?.shiftId ?? fallbackShift?.id;
+    if (!shiftId) throw new ApiError(400, "No shift configured for employee");
+
+    const record = await prisma.attendanceRecord.upsert({
+      where: { employeeId_date: { employeeId, date } },
+      update: { status: status as any },
+      create: { employeeId, date, shiftId, status: status as any },
+    });
+    emitDataChange("ATTENDANCE_UPDATED");
+    await recordAuditLog({ req, action: "Attendance Corrected", module: "Attendance", recordId: record.id, details: `Updated attendance for ${employeeId} on ${date} to ${status}` });
+    res.json({ success: true, data: record });
+  })
+);
+
