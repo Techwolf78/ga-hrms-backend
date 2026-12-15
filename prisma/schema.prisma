@@ -606,6 +606,15 @@ model Payslip {
   issueDate       String
 }
 
+model PayrollHold {
+  id         String   @id @default(cuid())
+  month      String
+  employeeId String
+  createdAt  DateTime @default(now())
+
+  @@unique([month, employeeId])
+}
+
 // ----------------------------------------------------
 // RECRUITMENT (ATS)
 // ----------------------------------------------------
