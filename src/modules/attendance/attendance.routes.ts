@@ -50,7 +50,12 @@ async function canReviewEmployeeRequest(req: Request, targetEmployeeId: string):
 // Bootstrap shifts, attendance records (last 30 days), and regularizations
 attendanceRouter.get(
   "/bootstrap",
-  asyncHandler(async (_req: Request, res: Response) => {
+  asyncHandler(async (req: Request, res: Response) => {
+    const monthParam =
+      typeof req.query.month === "string" && /^\d{4}-\d{2}$/.test(req.query.month)
+        ? req.query.month
+        : null;
+
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
       .toISOString()
       .slice(0, 10);
@@ -60,10 +65,10 @@ attendanceRouter.get(
         prisma.shift.findMany({ orderBy: { name: "asc" } })
       ),
       prisma.attendanceRecord.findMany({
-        where: { date: { gte: thirtyDaysAgo } },
+        where: monthParam ? { date: { startsWith: monthParam } } : { date: { gte: thirtyDaysAgo } },
         include: { punches: true },
         orderBy: { date: "desc" },
-        take: 1000,
+        take: monthParam ? 2000 : 1000,
       }),
       prisma.attendanceRegularization.findMany({
         orderBy: { appliedDate: "desc" },
