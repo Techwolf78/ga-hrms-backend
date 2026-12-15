@@ -211,7 +211,7 @@ attendanceRouter.post(
 
       if (!existing) {
         const companySettings = await prisma.companySettings.findFirst();
-        const policy = (companySettings?.attendancePolicy as {
+        const policy = ((companySettings as any)?.attendancePolicy as {
           lateMarkAllowedTill?: string;
           daySchedules?: Record<string, { enabled?: boolean; startTime?: string; endTime?: string }>;
         } | null) ?? null;
