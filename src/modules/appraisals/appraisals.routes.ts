@@ -22,6 +22,7 @@ import {
   isAdminRole,
   isLevelOneManagerStep,
   KraItemJson,
+
   MeetingDetailsJson,
   notifyAdminRoles,
   notifyEmployeeIds,
@@ -153,9 +154,9 @@ appraisalsRouter.get(
     const activeCycle = cycleId
       ? await prisma.appraisalCycle.findUnique({ where: { id: cycleId } })
       : await prisma.appraisalCycle.findFirst({
-          orderBy: { createdAt: "desc" },
-          where: { status: "ACTIVE" },
-        }) || (await prisma.appraisalCycle.findFirst({ orderBy: { createdAt: "desc" } }));
+        orderBy: { createdAt: "desc" },
+        where: { status: "ACTIVE" },
+      }) || (await prisma.appraisalCycle.findFirst({ orderBy: { createdAt: "desc" } }));
 
     const allEmployees = await prisma.employee.findMany({
       where: { status: "ACTIVE" },
@@ -186,13 +187,13 @@ appraisalsRouter.get(
 
     const assignments = activeCycle
       ? await prisma.employeeKraAssignment.findMany({
-          where: { cycleId: activeCycle.id },
-        })
+        where: { cycleId: activeCycle.id },
+      })
       : [];
     const records = activeCycle
       ? await prisma.employeeAppraisalRecord.findMany({
-          where: { cycleId: activeCycle.id },
-        })
+        where: { cycleId: activeCycle.id },
+      })
       : [];
 
     const assignedSet = new Set<string>();
@@ -747,12 +748,12 @@ appraisalsRouter.get(
         const steps = asArray<WorkflowStepJson>(rec.workflowSteps);
         return Boolean(
           callerEmp &&
-            steps.some(
-              (s) =>
-                s.stageRole === "MANAGER" &&
-                (s.reviewerEmployeeId === callerEmp.id ||
-                  s.reviewerEmployeeId === callerEmp.employeeCode)
-            )
+          steps.some(
+            (s) =>
+              s.stageRole === "MANAGER" &&
+              (s.reviewerEmployeeId === callerEmp.id ||
+                s.reviewerEmployeeId === callerEmp.employeeCode)
+          )
         );
       })
       .map((rec) => sanitizeRecordForCaller(rec, role, callerEmp));
@@ -884,13 +885,13 @@ appraisalsRouter.patch(
       ...(completedAt !== undefined ? { completedAt } : {}),
       ...(report !== undefined
         ? {
-            report: {
-              ...report,
-              submittedBy: report.submittedBy || actorName || req.user?.email || "Reporting Manager",
-              submittedAt: now,
-            },
-            meetingStatus: "REPORT_SUBMITTED",
-          }
+          report: {
+            ...report,
+            submittedBy: report.submittedBy || actorName || req.user?.email || "Reporting Manager",
+            submittedAt: now,
+          },
+          meetingStatus: "REPORT_SUBMITTED",
+        }
         : {}),
     };
 
@@ -1255,17 +1256,17 @@ appraisalsRouter.patch(
         ...(assessments !== undefined ? { assessments: assessments as Prisma.InputJsonValue } : {}),
         ...(selfAssessmentDraft !== undefined
           ? {
-              selfAssessmentDraft: selfAssessmentDraft
-                ? (selfAssessmentDraft as Prisma.InputJsonValue)
-                : Prisma.JsonNull,
-            }
+            selfAssessmentDraft: selfAssessmentDraft
+              ? (selfAssessmentDraft as Prisma.InputJsonValue)
+              : Prisma.JsonNull,
+          }
           : {}),
         ...(meetingDetails !== undefined
           ? {
-              meetingDetails: meetingDetails
-                ? (meetingDetails as Prisma.InputJsonValue)
-                : Prisma.JsonNull,
-            }
+            meetingDetails: meetingDetails
+              ? (meetingDetails as Prisma.InputJsonValue)
+              : Prisma.JsonNull,
+          }
           : {}),
         ...(hrEvaluation !== undefined
           ? { hrEvaluation: hrEvaluation ? (hrEvaluation as Prisma.InputJsonValue) : Prisma.JsonNull }
@@ -1294,10 +1295,10 @@ appraisalsRouter.patch(
           status === "PUBLISHED"
             ? "Appraisal Published"
             : finalDecision !== undefined
-            ? "Final Management Decision Saved"
-            : hrEvaluation !== undefined
-            ? "HR Evaluation Saved"
-            : "Appraisal Record Updated",
+              ? "Final Management Decision Saved"
+              : hrEvaluation !== undefined
+                ? "HR Evaluation Saved"
+                : "Appraisal Record Updated",
         module: "Appraisals",
         recordId: id,
         details: `Updated appraisal record for ${existing.employeeName} (status: ${updated.status})`,
