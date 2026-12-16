@@ -25,7 +25,14 @@ import { asyncHandler } from "./utils/asyncHandler";
 export const app = express();
 
 app.set("etag", "strong");
-app.use(compression());
+app.use(
+  compression({
+    filter: (req, res) => {
+      if (req.path.startsWith("/api/events/stream")) return false;
+      return compression.filter(req, res);
+    },
+  })
+);
 app.use((req, res, next) => {
   if (req.method === "GET" && req.path.startsWith("/api/")) {
     res.setHeader("Cache-Control", "private, no-cache");
