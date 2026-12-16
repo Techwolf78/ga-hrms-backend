@@ -592,7 +592,10 @@ leavesRouter.post(
         const shiftId = emp?.shiftId ?? fallbackShift?.id;
         if (shiftId) {
           const codeStr = String(lt?.code || lt?.name || "").toUpperCase();
-          const attStatus = codeStr.includes("LWP") ? "ABSENT" : "LEAVE";
+          const attStatus =
+            codeStr.includes("LWP") || codeStr.includes("LOP") || codeStr.includes("LOSS OF PAY")
+              ? "ABSENT"
+              : "LEAVE";
           const start = new Date(`${String(leaveReq.fromDate).slice(0, 10)}T00:00:00Z`);
           const end = new Date(`${String(leaveReq.toDate).slice(0, 10)}T00:00:00Z`);
           for (let d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
