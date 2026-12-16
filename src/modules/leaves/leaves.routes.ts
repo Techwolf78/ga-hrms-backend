@@ -576,6 +576,29 @@ leavesRouter.post(
         }
       }
 
+      if (decision === "APPROVED") {
+        const [emp, lt, fallbackShift] = await Promise.all([
+          tx.employee.findUnique({ where: { id: leaveReq.employeeId }, select: { shiftId: true } }),
+          tx.leaveType.findUnique({ where: { id: leaveReq.leaveTypeId }, select: { code: true, name: true } }),
+          tx.shift.findFirst({ select: { id: true } }),
+        ]);
+        const shiftId = emp?.shiftId ?? fallbackShift?.id;
+        if (shiftId) {
+          const codeStr = String(lt?.code || lt?.name || "").toUpperCase();
+          const attStatus = codeStr.includes("LWP") ? "ABSENT" : "LEAVE";
+          const start = new Date(`${String(leaveReq.fromDate).slice(0, 10)}T00:00:00Z`);
+          const end = new Date(`${String(leaveReq.toDate).slice(0, 10)}T00:00:00Z`);
+          for (let d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
+            const ds = d.toISOString().slice(0, 10);
+            await tx.attendanceRecord.upsert({
+              where: { employeeId_date: { employeeId: leaveReq.employeeId, date: ds } },
+              update: { status: attStatus as any },
+              create: { employeeId: leaveReq.employeeId, date: ds, shiftId, status: attStatus as any },
+            });
+          }
+        }
+      }
+
       return nextReq;
     });
 
