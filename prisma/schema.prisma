@@ -842,6 +842,8 @@ model OnboardingConfig {
   publishedAt String?
   sections    Json
   dossiers    CandidateDossier[]
+
+  @@index([version])
 }
 
 model CandidateDossier {
