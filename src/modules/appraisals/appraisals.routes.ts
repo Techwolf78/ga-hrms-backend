@@ -22,7 +22,6 @@ import {
   isAdminRole,
   isLevelOneManagerStep,
   KraItemJson,
-
   MeetingDetailsJson,
   notifyAdminRoles,
   notifyEmployeeIds,
