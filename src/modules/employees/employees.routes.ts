@@ -490,9 +490,18 @@ employeesRouter.patch(
     const data: Prisma.EmployeeUpdateInput = isHrOrAdmin
       ? { ...req.body }
       : {
+          ...(req.body.salutation !== undefined ? { salutation: req.body.salutation } : {}),
+          ...(req.body.gender !== undefined ? { gender: req.body.gender } : {}),
           ...(req.body.phone !== undefined ? { phone: req.body.phone } : {}),
           ...(req.body.alternatePhone !== undefined ? { alternatePhone: req.body.alternatePhone } : {}),
           ...(req.body.personalEmail !== undefined ? { personalEmail: req.body.personalEmail } : {}),
+          ...(req.body.dob !== undefined ? { dob: req.body.dob } : {}),
+          ...(req.body.bloodGroup !== undefined ? { bloodGroup: req.body.bloodGroup } : {}),
+          ...(req.body.maritalStatus !== undefined ? { maritalStatus: req.body.maritalStatus } : {}),
+          ...(req.body.presentAddress !== undefined ? { presentAddress: req.body.presentAddress } : {}),
+          ...(req.body.permanentAddress !== undefined ? { permanentAddress: req.body.permanentAddress } : {}),
+          ...(req.body.emergencyContactName !== undefined ? { emergencyContactName: req.body.emergencyContactName } : {}),
+          ...(req.body.emergencyContactPhone !== undefined ? { emergencyContactPhone: req.body.emergencyContactPhone } : {}),
         };
 
     if (isHrOrAdmin && req.body.managerId !== undefined && req.body.managerId !== null) {
@@ -841,6 +850,7 @@ async function dispatchEmployeeCredentialsForId(params: {
   employeeId: string;
   baseOrigin: string;
   createdBy?: string;
+  emailType?: "work" | "personal";
 }): Promise<{
   employeeId: string;
   employeeCode: string;
@@ -889,7 +899,12 @@ async function dispatchEmployeeCredentialsForId(params: {
   });
 
   const inviteUrl = buildInvitePortalUrl(params.baseOrigin, invite.rawToken);
-  const targetEmail = (emp.personalEmail || emp.email).trim();
+  const targetEmail =
+    params.emailType === "work"
+      ? emp.email.trim()
+      : params.emailType === "personal" && emp.personalEmail?.trim()
+      ? emp.personalEmail.trim()
+      : (emp.personalEmail || emp.email).trim();
   const delivery: EmailDeliveryResult = await sendOnboardingInviteEmail({
     to: targetEmail,
     candidateName: `${emp.firstName} ${emp.lastName}`.trim(),
@@ -1025,10 +1040,15 @@ employeesRouter.post(
   requirePermission("employees:write"),
   asyncHandler(async (req: Request, res: Response) => {
     const id = String(req.params.id);
+    const emailType =
+      req.body?.emailType === "work" || req.body?.emailType === "personal"
+        ? (req.body.emailType as "work" | "personal")
+        : undefined;
     const result = await dispatchEmployeeCredentialsForId({
       employeeId: id,
       baseOrigin: resolvePortalBaseOrigin(req),
       createdBy: req.user?.email,
+      emailType,
     });
 
     await recordAuditLog({
