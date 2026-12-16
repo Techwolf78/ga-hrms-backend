@@ -215,6 +215,8 @@ leavesRouter.post(
       },
       include: { branches: true },
     });
+    invalidateCache("leaves:holidays");
+    emitDataChange("LEAVES_UPDATED");
     await recordAuditLog({
       req,
       action: "Holiday Added",
@@ -310,6 +312,8 @@ leavesRouter.put(
       include: { branches: true },
     });
 
+    invalidateCache("leaves:holidays");
+    emitDataChange("LEAVES_UPDATED");
     await recordAuditLog({
       req,
       action: "Holiday Updated",
@@ -345,6 +349,8 @@ leavesRouter.delete(
     const id = String(req.params.id);
     const existing = await prisma.holiday.findUnique({ where: { id } });
     await prisma.holiday.delete({ where: { id } });
+    invalidateCache("leaves:holidays");
+    emitDataChange("LEAVES_UPDATED");
     await recordAuditLog({
       req,
       action: "Holiday Deleted",
@@ -497,6 +503,7 @@ leavesRouter.post(
       });
     });
 
+    emitDataChange("LEAVES_UPDATED", { employeeId });
     await recordAuditLog({
       req,
       action: "Leave Applied",
@@ -602,6 +609,7 @@ leavesRouter.post(
       return nextReq;
     });
 
+    emitDataChange("LEAVES_UPDATED", { employeeId: leaveReq.employeeId });
     await recordAuditLog({
       req,
       action: `Leave ${decision}`,

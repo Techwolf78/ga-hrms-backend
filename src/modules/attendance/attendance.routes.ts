@@ -286,6 +286,7 @@ attendanceRouter.post(
       });
     });
 
+    emitDataChange("ATTENDANCE_UPDATED", { employeeId: emp.id, date: dateStr });
     res.json({ success: true, data: record });
   })
 );
@@ -358,6 +359,9 @@ attendanceRouter.post(
       synced += 1;
     }
 
+    if (synced > 0) {
+      emitDataChange("ATTENDANCE_UPDATED");
+    }
     await recordAuditLog({
       req,
       action: "Biometric Attendance Synced",
@@ -400,6 +404,7 @@ attendanceRouter.post(
       },
     });
 
+    emitDataChange("ATTENDANCE_UPDATED", { employeeId, date: body.date });
     res.status(201).json({ success: true, data: reg });
   })
 );
@@ -486,6 +491,7 @@ attendanceRouter.post(
       return nextReg;
     });
 
+    emitDataChange("ATTENDANCE_UPDATED", { employeeId: reg.employeeId, date: reg.date });
     await recordAuditLog({
       req,
       action: `Regularization ${decision}`,
@@ -916,6 +922,9 @@ attendanceRouter.post(
       }
     }
 
+    if (updatedCount > 0) {
+      emitDataChange("ATTENDANCE_UPDATED");
+    }
     await recordAuditLog({
       req,
       action: "Recalculate Attendance Status",
