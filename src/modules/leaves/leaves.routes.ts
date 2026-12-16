@@ -214,6 +214,7 @@ leavesRouter.post(
         branches: { connect: resolvedBranchIds.map((id) => ({ id })) },
       },
       include: { branches: true },
+
     });
     invalidateCache("leaves:holidays");
     emitDataChange("LEAVES_UPDATED");
