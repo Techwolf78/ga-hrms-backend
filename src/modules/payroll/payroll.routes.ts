@@ -22,6 +22,88 @@ function formatMonthName(month: string): string {
   return d.toLocaleString("en-US", { month: "long", year: "numeric" });
 }
 
+function computeEmployeePayrollPreview(
+  emp: any,
+  s: any,
+  empAtt: Array<{ status: string }>,
+  monthDays: number
+) {
+  const gross = s?.monthlyCtc ?? emp.monthlyCtc ?? 0;
+  const ctc = emp.annualCtc ?? gross * 12;
+
+  let presentDays = 0;
+  let paidLeaveDays = 0;
+  let lopDays = 0;
+
+  if (empAtt.length > 0) {
+    for (const a of empAtt) {
+      if (
+        a.status === "PRESENT" ||
+        a.status === "LATE" ||
+        a.status === "WEEK_OFF" ||
+        a.status === "HOLIDAY"
+      ) {
+        presentDays += 1;
+      } else if (a.status === "HALF_DAY") {
+        presentDays += 0.5;
+      } else if (a.status === "LEAVE") {
+        paidLeaveDays += 1;
+        presentDays += 1;
+      } else if (a.status === "ABSENT") {
+        lopDays += 1;
+      }
+    }
+  } else {
+    presentDays = monthDays;
+  }
+
+  const payableAsPerAttendance =
+    monthDays > 0 ? Math.round((gross / monthDays) * presentDays) : gross;
+
+  const basic = s?.basic ?? Math.round(gross * 0.5);
+  const hra = s?.hra ?? Math.round(gross * 0.3);
+  const specialAllowance = s?.specialAllowance ?? Math.max(0, gross - basic - hra);
+  const incentive = emp.performanceBonusAmount ?? 0;
+  const grossSalary = payableAsPerAttendance + incentive;
+
+  const pt = s?.professionalTax ?? (gross > 10000 ? 200 : 0);
+  const pfWages = basic + specialAllowance;
+  const pf = s?.pfEmployee ?? Math.round(Math.min(pfWages, 25000) * 0.12);
+  const esic = s?.esicEmployee ?? (gross / 2 <= 21000 ? Math.round(gross * 0.0075) : 0);
+  const tds = s?.tdsMonthly ?? 0;
+  const deduction = s?.otherDeductions ?? 0;
+  const totalDeduction = pt + esic + pf + tds + deduction;
+  const netSalaryPayable = Math.max(0, grossSalary - totalDeduction);
+
+  return {
+    employeeId: emp.id,
+    employeeCode: emp.employeeCode,
+    name: `${emp.firstName} ${emp.lastName}`.trim(),
+    avatar: emp.avatar || "",
+    gender: emp.gender,
+    status: emp.status,
+    ctc,
+    gross,
+    monthDays,
+    presentDays,
+    paidLeaveDays,
+    lopDays,
+    payableAsPerAttendance,
+    basic,
+    hra,
+    specialAllowance,
+    incentive,
+    grossSalary,
+    pt,
+    esic,
+    pf,
+    tds,
+    deduction,
+    totalDeduction,
+    netSalaryPayable,
+  };
+}
+
 // Bootstrap salary structures, payroll records, and payslips
 payrollRouter.get(
   "/bootstrap",
@@ -89,58 +171,8 @@ payrollRouter.get(
 
     const rows = employees.map((emp) => {
       const s = salaryMap.get(emp.id);
-      const gross = s?.monthlyCtc ?? emp.monthlyCtc ?? 0;
-      const ctc = emp.annualCtc ?? gross * 12;
-
       const empAtt = attendanceByEmp.get(emp.id) || [];
-      const presentDays =
-        empAtt.length > 0
-          ? empAtt.filter((a) => a.status === "PRESENT" || a.status === "HALF_DAY").length
-          : monthDays;
-
-      const payableAsPerAttendance =
-        monthDays > 0 ? Math.round((gross / monthDays) * presentDays) : gross;
-
-      const basic = s?.basic ?? Math.round(gross * 0.5);
-      const hra = s?.hra ?? Math.round(gross * 0.3);
-      const specialAllowance = s?.specialAllowance ?? Math.max(0, gross - basic - hra);
-      const incentive = emp.performanceBonusAmount ?? 0;
-      const grossSalary = payableAsPerAttendance + incentive;
-
-      const pt = s?.professionalTax ?? (gross > 10000 ? 200 : 0);
-      const pfWages = basic + specialAllowance;
-      const pf = s?.pfEmployee ?? Math.round(Math.min(pfWages, 25000) * 0.12);
-      const esic = gross / 2 <= 21000 ? Math.round(gross * 0.0075) : 0;
-      const tds = s?.tdsMonthly ?? 0;
-      const deduction = 0;
-      const totalDeduction = pt + esic + pf + tds + deduction;
-      const netSalaryPayable = Math.max(0, grossSalary - totalDeduction);
-
-      return {
-        employeeId: emp.id,
-        employeeCode: emp.employeeCode,
-        name: `${emp.firstName} ${emp.lastName}`.trim(),
-        avatar: emp.avatar || "",
-        gender: emp.gender,
-        status: emp.status,
-        ctc,
-        gross,
-        monthDays,
-        presentDays,
-        payableAsPerAttendance,
-        basic,
-        hra,
-        specialAllowance,
-        incentive,
-        grossSalary,
-        pt,
-        esic,
-        pf,
-        tds,
-        deduction,
-        totalDeduction,
-        netSalaryPayable,
-      };
+      return computeEmployeePayrollPreview(emp, s, empAtt, monthDays);
     });
 
     res.json({
@@ -187,7 +219,8 @@ payrollRouter.post(
   asyncHandler(async (req: Request, res: Response) => {
     const { month, employeeIds } = req.body as { month: string; employeeIds: string[] };
     const monthName = formatMonthName(month);
-    const workingDaysInMonth = 22;
+    const [yearNum, monthNum] = month.split("-").map(Number);
+    const workingDaysInMonth = new Date(yearNum, monthNum, 0).getDate() || 30;
     const processedDate = new Date().toISOString().split("T")[0];
 
     const results = await prisma.$transaction(async (tx) => {
@@ -204,38 +237,14 @@ payrollRouter.post(
         ]);
         if (!emp || !structure) continue;
 
-        let presentDays = 0;
-        let paidLeaveDays = 0;
-        let lopDays = 0;
-
-        for (const a of attRecords) {
-          if (a.status === "PRESENT" || a.status === "LATE") presentDays += 1;
-          else if (a.status === "HALF_DAY") presentDays += 0.5;
-          else if (a.status === "LEAVE") paidLeaveDays += 1;
-          else if (a.status === "ABSENT") lopDays += 1;
-        }
-
-        if (attRecords.length === 0) {
-          presentDays = workingDaysInMonth;
-        }
-
-        const grossSalary =
-          structure.basic +
-          structure.hra +
-          structure.specialAllowance +
-          structure.conveyance +
-          structure.medicalAllowance +
-          structure.bonus;
-
-        const lopDeduction = Math.round((grossSalary / workingDaysInMonth) * lopDays);
-        const totalDeductions =
-          structure.pfEmployee +
-          structure.esicEmployee +
-          structure.professionalTax +
-          structure.tdsMonthly +
-          structure.otherDeductions +
-          lopDeduction;
-        const netSalary = Math.max(0, Math.round(grossSalary - totalDeductions));
+        const calc = computeEmployeePayrollPreview(emp, structure, attRecords, workingDaysInMonth);
+        const presentDays = calc.presentDays;
+        const paidLeaveDays = calc.paidLeaveDays;
+        const lopDays = calc.lopDays;
+        const grossSalary = calc.grossSalary;
+        const lopDeduction = Math.max(0, calc.gross - calc.payableAsPerAttendance);
+        const totalDeductions = calc.totalDeduction;
+        const netSalary = calc.netSalaryPayable;
 
         const payrollRecord = await tx.payrollRecord.upsert({
           where: { employeeId_month: { employeeId: empId, month } },
