@@ -388,13 +388,15 @@ leavesRouter.post(
         joinDate.getFullYear() === targetYear &&
         joinDate.getMonth() >= 6; // July (6) or later
 
-      const maxCarry = joinedAfterJune ? 3 : 9;
-      const cappedBalance = Math.min(bal.available, joinedAfterJune ? 6 : 12);
-      const carried = cappedBalance < 10 ? cappedBalance : Math.min(cappedBalance, maxCarry);
+      const carried = Math.min(bal.available, 9);
 
       await prisma.leaveBalance.update({
         where: { id: bal.id },
         data: {
+          accumulated: carried,
+          allocated: 0,
+          used: 0,
+          pending: 0,
           available: carried,
         },
       });
@@ -565,11 +567,14 @@ leavesRouter.post(
         });
         if (balance) {
           if (decision === "APPROVED") {
+            const fromAcc = Math.min(balance.accumulated ?? 0, leaveReq.days);
+            const fromCurrent = leaveReq.days - fromAcc;
             await tx.leaveBalance.update({
               where: { id: balance.id },
               data: {
                 pending: Math.max(0, balance.pending - leaveReq.days),
-                used: balance.used + leaveReq.days,
+                accumulated: Math.max(0, (balance.accumulated ?? 0) - fromAcc),
+                used: balance.used + fromCurrent,
               },
             });
           } else {

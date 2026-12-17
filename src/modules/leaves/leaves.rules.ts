@@ -130,7 +130,10 @@ export async function syncEmployeeLeaveBalances(employeeId: string, asOfDate: Da
     });
 
     if (existing) {
-      const available = Math.max(0, allocated - existing.used - existing.pending);
+      const available = Math.max(
+        0,
+        (existing.accumulated ?? 0) + allocated - existing.used - existing.pending
+      );
       await prisma.leaveBalance.update({
         where: { id: existing.id },
         data: { allocated, available },
@@ -141,6 +144,7 @@ export async function syncEmployeeLeaveBalances(employeeId: string, asOfDate: Da
           employeeId,
           leaveTypeId: lt.id,
           allocated,
+          accumulated: 0,
           used: 0,
           pending: 0,
           available: allocated,
