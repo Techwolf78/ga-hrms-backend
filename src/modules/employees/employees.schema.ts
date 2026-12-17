@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const createEmployeeSchema = z.object({
+const baseEmployeeSchema = z.object({
   employeeCode: z.string().min(1).optional(),
   salutation: z.string().nullable().optional(),
   firstName: z.string().min(1),
@@ -59,7 +59,9 @@ export const createEmployeeSchema = z.object({
   accountHolderName: z.string().nullable().optional(),
   nomineeName: z.string().nullable().optional(),
   nomineeRelationship: z.string().nullable().optional(),
-}).refine(
+});
+
+export const createEmployeeSchema = baseEmployeeSchema.refine(
   (data) => Boolean((data.email && data.email.trim()) || (data.personalEmail && data.personalEmail.trim())),
   {
     message: "Either Official Email or Personal Email is required.",
@@ -67,7 +69,7 @@ export const createEmployeeSchema = z.object({
   }
 );
 
-export const updateEmployeeSchema = createEmployeeSchema.partial().extend({
+export const updateEmployeeSchema = baseEmployeeSchema.partial().extend({
   bloodGroup: z.string().nullable().optional(),
   maritalStatus: z.string().nullable().optional(),
   nationality: z.string().nullable().optional(),
