@@ -39,5 +39,5 @@ COPY --from=builder /app/dist ./dist
 
 EXPOSE 4000
 
-CMD ["sh", "-c", "npx prisma migrate deploy && node dist/server.js"]
+CMD ["sh", "-c", "(npx prisma migrate resolve --rolled-back 20261217111000_lifecycle_offer_probation_flow || true) && npx prisma migrate deploy && node dist/server.js"]
 
