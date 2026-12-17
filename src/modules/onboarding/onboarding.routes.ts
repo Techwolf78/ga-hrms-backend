@@ -106,17 +106,6 @@ onboardingRouter.use(authenticate);
 
 const FALLBACK_ONBOARDING_SECTIONS: any[] = [
   {
-    id: "sec-offer",
-    title: "Offer Acceptance & Joining",
-    description: "Review your employment offer terms and confirm acceptance.",
-    order: 1,
-    enabled: true,
-    icon: "FileCheck2",
-    fields: [
-      { id: "fld-offer-acc", name: "offerAccepted", label: "I accept the formal offer of employment", type: "CHECKBOX", required: true, order: 1 },
-    ],
-  },
-  {
     id: "sec-personal",
     title: "Personal & Identity Details",
     description: "Personal, contact, address, and statutory identity details.",
@@ -699,7 +688,7 @@ onboardingRouter.post(
       hrAdmins.find((u) => u.role === "HR_ADMIN")?.email || hrAdmins[0]?.email;
 
     const emailDelivery = await sendOnboardingSubmittedEmails({
-      candidateEmail: updatedEmployee.personalEmail || updatedEmployee.email,
+      candidateEmail: updatedEmployee.personalEmail || updatedEmployee.email || "",
       candidateName,
       employeeCode: updatedEmployee.employeeCode,
       hrEmail: primaryHrEmail,
@@ -815,10 +804,10 @@ onboardingRouter.post(
     }
 
     const emailDelivery = await sendOnboardingReviewEmail({
-      to: result.updatedEmp.personalEmail || result.updatedEmp.email,
+      to: result.updatedEmp.personalEmail || result.updatedEmp.email || "",
       candidateName: `${result.updatedEmp.firstName} ${result.updatedEmp.lastName}`.trim(),
       employeeCode: result.updatedEmp.employeeCode,
-      workEmail: result.updatedEmp.email,
+      workEmail: result.updatedEmp.email || "",
       decision,
       reviewNotes,
       portalBaseUrl: env.APP_URL,

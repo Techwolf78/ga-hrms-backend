@@ -122,6 +122,11 @@ export async function deliverEmail(params: {
   subject: string;
   html: string;
   text: string;
+  attachments?: Array<{
+    filename: string;
+    content: Buffer;
+    contentType?: string;
+  }>;
 }): Promise<EmailDeliveryResult> {
   const recipient = params.to.trim();
   if (!recipient) {
@@ -145,6 +150,14 @@ export async function deliverEmail(params: {
           subject: params.subject,
           html: params.html,
           text: params.text,
+          ...(params.attachments && params.attachments.length > 0
+            ? {
+                attachments: params.attachments.map((att) => ({
+                  filename: att.filename,
+                  content: att.content.toString("base64"),
+                })),
+              }
+            : {}),
         }),
       });
       const json = (await res.json().catch(() => ({}))) as { id?: string; message?: string };
@@ -184,6 +197,15 @@ export async function deliverEmail(params: {
       subject: params.subject,
       text: params.text,
       html: params.html,
+      ...(params.attachments && params.attachments.length > 0
+        ? {
+            attachments: params.attachments.map((att) => ({
+              filename: att.filename,
+              content: att.content,
+              contentType: att.contentType || "application/pdf",
+            })),
+          }
+        : {}),
     });
 
     const previewUrl = mode === "ethereal" ? nodemailer.getTestMessageUrl(info) || undefined : undefined;

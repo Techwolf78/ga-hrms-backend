@@ -265,15 +265,18 @@ employeesRouter.post(
   validate({ body: createEmployeeSchema }),
   asyncHandler(async (req: Request, res: Response) => {
     const payload = req.body;
-    const workEmail = payload.email.toLowerCase().trim();
+    const workEmail = payload.email?.trim() ? payload.email.trim().toLowerCase() : null;
+    const personalEmail = payload.personalEmail?.trim() ? payload.personalEmail.trim().toLowerCase() : null;
 
-    const [existingEmp, existingUser] = await Promise.all([
-      prisma.employee.findUnique({ where: { email: workEmail } }),
-      prisma.user.findUnique({ where: { email: workEmail } }),
-    ]);
+    if (workEmail) {
+      const [existingEmp, existingUser] = await Promise.all([
+        prisma.employee.findUnique({ where: { email: workEmail } }),
+        prisma.user.findUnique({ where: { email: workEmail } }),
+      ]);
 
-    if (existingEmp || existingUser) {
-      throw new ApiError(409, `An account with work email "${workEmail}" already exists.`);
+      if (existingEmp || existingUser) {
+        throw new ApiError(409, `An account with work email "${workEmail}" already exists.`);
+      }
     }
 
     if (payload.managerId) {
@@ -312,7 +315,7 @@ employeesRouter.post(
           middleName: payload.middleName ?? null,
           lastName: payload.lastName,
           email: workEmail,
-          personalEmail: payload.personalEmail || null,
+          personalEmail,
           phone: payload.phone,
           alternatePhone: payload.alternatePhone ?? null,
           gender: payload.gender,
@@ -360,22 +363,28 @@ employeesRouter.post(
           nomineeName: payload.nomineeName || null,
           nomineeRelationship: payload.nomineeRelationship || null,
           onboardingCompleted: Boolean(payload.onboardingCompleted),
+          offerStatus: isImmediateVerified ? "ACCEPTED" : "NOT_SENT",
+          offerLetterAccepted: isImmediateVerified,
           onboardingStatus:
             payload.onboardingStatus ?? (isImmediateVerified ? "VERIFIED" : "INVITED"),
         },
       });
 
-      const createdUser = await tx.user.create({
-        data: {
-          email: workEmail,
-          passwordHash,
-          name: `${emp.firstName} ${emp.lastName}`.trim(),
-          role: payload.userRole ?? "EMPLOYEE",
-          avatar: emp.avatar,
-          employeeId: emp.id,
-        },
-        select: { id: true },
-      });
+      let createdUserId: string | null = null;
+      if (workEmail) {
+        const createdUser = await tx.user.create({
+          data: {
+            email: workEmail,
+            passwordHash,
+            name: `${emp.firstName} ${emp.lastName}`.trim(),
+            role: payload.userRole ?? "EMPLOYEE",
+            avatar: emp.avatar,
+            employeeId: emp.id,
+          },
+          select: { id: true },
+        });
+        createdUserId = createdUser.id;
+      }
 
       if (emp.monthlyCtc > 0) {
         const breakdown = computeSalaryBreakdown(emp.monthlyCtc);
@@ -403,17 +412,16 @@ employeesRouter.post(
         });
       }
 
-      return { emp, userId: createdUser.id };
+      return { emp, userId: createdUserId };
     });
 
-    const shouldSendInviteEmail =
-      payload.sendInviteEmail !== undefined ? payload.sendInviteEmail : !isImmediateVerified;
+    const shouldSendInviteEmail = Boolean(workEmail && createdUserId && payload.sendInviteEmail === true);
 
     let inviteUrl: string | undefined;
     let inviteExpiresAt: string | undefined;
     let emailDelivery: EmailDeliveryResult | undefined;
 
-    if (shouldSendInviteEmail || !isImmediateVerified) {
+    if (shouldSendInviteEmail && createdUserId && workEmail) {
       const purpose = isImmediateVerified ? "PORTAL_ACTIVATION" : "ONBOARDING_INVITE";
       const invite = await createOnboardingInvite({
         userId: createdUserId,
@@ -425,42 +433,40 @@ employeesRouter.post(
       inviteUrl = buildInvitePortalUrl(baseOrigin, invite.rawToken);
       inviteExpiresAt = invite.expiresAt.toISOString();
 
-      if (shouldSendInviteEmail) {
-        const recipient = created.personalEmail || created.email;
-        const [dept, desig] = await Promise.all([
-          prisma.department.findUnique({ where: { id: created.departmentId }, select: { name: true } }),
-          prisma.designation.findUnique({ where: { id: created.designationId }, select: { title: true } }),
-        ]);
+      const recipient = created.personalEmail || workEmail;
+      const [dept, desig] = await Promise.all([
+        prisma.department.findUnique({ where: { id: created.departmentId }, select: { name: true } }),
+        prisma.designation.findUnique({ where: { id: created.designationId }, select: { title: true } }),
+      ]);
 
-        emailDelivery = await sendOnboardingInviteEmail({
-          to: recipient,
-          candidateName: `${created.firstName} ${created.lastName}`.trim(),
-          employeeCode: created.employeeCode,
-          workEmail: created.email,
-          portalUrl: inviteUrl,
-          designation: desig?.title,
-          department: dept?.name,
-          joiningDate: created.joiningDate,
-          isPreboardingInvite: !isImmediateVerified,
-          inviteExpiresHours: DEFAULT_INVITE_TTL_HOURS,
-          purpose,
-        });
-      }
+      emailDelivery = await sendOnboardingInviteEmail({
+        to: recipient,
+        candidateName: `${created.firstName} ${created.lastName}`.trim(),
+        employeeCode: created.employeeCode,
+        workEmail,
+        portalUrl: inviteUrl,
+        designation: desig?.title,
+        department: dept?.name,
+        joiningDate: created.joiningDate,
+        isPreboardingInvite: !isImmediateVerified,
+        inviteExpiresHours: DEFAULT_INVITE_TTL_HOURS,
+        purpose,
+      });
     }
 
     await recordAuditLog({
       req,
-      action: "Employee Created & Login Provisioned",
+      action: createdUserId ? "Employee Created & Login Provisioned" : "Candidate Created (Pre-Offer)",
       module: "Employees",
       recordId: created.id,
-      details: `Created ${created.firstName} ${created.lastName} (${created.employeeCode}) with linked login ${created.email}${emailDelivery?.sent ? ` — activation invite email sent to ${emailDelivery.recipient}` : ""}`,
+      details: `Created ${created.firstName} ${created.lastName} (${created.employeeCode})${created.email ? ` with linked login ${created.email}` : " without official email (pending offer)"}${emailDelivery?.sent ? ` — activation invite email sent to ${emailDelivery.recipient}` : ""}`,
     });
 
     res.status(201).json({
       success: true,
       data: {
         employee: created,
-        loginProvisioned: true,
+        loginProvisioned: Boolean(createdUserId),
         inviteUrl,
         inviteExpiresAt,
         emailDelivery,
@@ -850,10 +856,12 @@ async function dispatchEmployeeCredentialsForId(params: {
   employeeId: string;
   baseOrigin: string;
   createdBy?: string;
-  emailType?: "work" | "personal";
+  emailType?: "work" | "personal" | "both";
+  officialEmail?: string;
 }): Promise<{
   employeeId: string;
   employeeCode: string;
+  officialEmail: string;
   recipient: string;
   sent: boolean;
   mode: string;
@@ -872,61 +880,133 @@ async function dispatchEmployeeCredentialsForId(params: {
   if (!emp) {
     throw new ApiError(404, "Employee not found");
   }
-  if (!emp.user) {
-    throw new ApiError(404, `No login account found for ${emp.employeeCode}`);
+
+  if (!emp.onboardingCompleted && emp.offerStatus !== "ACCEPTED") {
+    throw new ApiError(
+      400,
+      "Candidate must accept the offer letter before onboarding credentials can be sent."
+    );
   }
 
-  await prisma.user.update({
-    where: { id: emp.user.id },
-    data: {
-      isActive: true,
-      failedLoginAttempts: 0,
-      lockedUntil: null,
-    },
+  const resolvedOfficialEmail = (params.officialEmail?.trim() || emp.email?.trim() || "").toLowerCase();
+  if (!resolvedOfficialEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(resolvedOfficialEmail)) {
+    throw new ApiError(400, "A valid Official Work Email is compulsory before sending credentials.");
+  }
+
+  const [conflictEmp, conflictUser] = await Promise.all([
+    prisma.employee.findFirst({
+      where: { email: resolvedOfficialEmail, id: { not: emp.id } },
+      select: { id: true },
+    }),
+    prisma.user.findFirst({
+      where: {
+        email: resolvedOfficialEmail,
+        ...(emp.user ? { id: { not: emp.user.id } } : {}),
+      },
+      select: { id: true },
+    }),
+  ]);
+
+  if (conflictEmp || conflictUser) {
+    throw new ApiError(409, `Official email "${resolvedOfficialEmail}" is already assigned to another account.`);
+  }
+
+  const initialSecret = crypto.randomBytes(24).toString("base64url");
+  const fallbackHash = await hashPassword(initialSecret);
+
+  const ensuredUser = await prisma.$transaction(async (tx) => {
+    if (emp.email !== resolvedOfficialEmail) {
+      await tx.employee.update({
+        where: { id: emp.id },
+        data: { email: resolvedOfficialEmail },
+      });
+    }
+
+    if (!emp.user) {
+      return tx.user.create({
+        data: {
+          email: resolvedOfficialEmail,
+          passwordHash: fallbackHash,
+          name: `${emp.firstName} ${emp.lastName}`.trim(),
+          role: "EMPLOYEE",
+          avatar: emp.avatar,
+          employeeId: emp.id,
+          isActive: true,
+        },
+        select: { id: true, email: true, isActive: true, inviteAcceptedAt: true },
+      });
+    }
+
+    return tx.user.update({
+      where: { id: emp.user.id },
+      data: {
+        email: resolvedOfficialEmail,
+        isActive: true,
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+      },
+      select: { id: true, email: true, isActive: true, inviteAcceptedAt: true },
+    });
   });
 
   const purpose = !emp.onboardingCompleted
     ? "ONBOARDING_INVITE"
-    : emp.user.inviteAcceptedAt
+    : ensuredUser.inviteAcceptedAt
     ? "PASSWORD_SETUP"
     : "PORTAL_ACTIVATION";
 
   const invite = await createOnboardingInvite({
-    userId: emp.user.id,
+    userId: ensuredUser.id,
     employeeId: emp.id,
     createdBy: params.createdBy,
     purpose,
   });
 
   const inviteUrl = buildInvitePortalUrl(params.baseOrigin, invite.rawToken);
-  const targetEmail =
-    params.emailType === "work"
-      ? emp.email.trim()
-      : params.emailType === "personal" && emp.personalEmail?.trim()
-      ? emp.personalEmail.trim()
-      : (emp.personalEmail || emp.email).trim();
-  const delivery: EmailDeliveryResult = await sendOnboardingInviteEmail({
-    to: targetEmail,
-    candidateName: `${emp.firstName} ${emp.lastName}`.trim(),
-    employeeCode: emp.employeeCode,
-    workEmail: emp.user.email,
-    joiningDate: emp.joiningDate,
-    department: emp.department?.name || emp.departmentId,
-    designation: emp.designation?.title || emp.designationId,
-    portalUrl: inviteUrl,
-    isPreboardingInvite: !emp.onboardingCompleted,
-    inviteExpiresHours: DEFAULT_INVITE_TTL_HOURS,
-    purpose,
-  });
+  const recipients: string[] = [];
+  if (params.emailType === "both") {
+    if (emp.personalEmail?.trim()) recipients.push(emp.personalEmail.trim());
+    if (!recipients.includes(resolvedOfficialEmail)) recipients.push(resolvedOfficialEmail);
+  } else if (params.emailType === "work") {
+    recipients.push(resolvedOfficialEmail);
+  } else if (params.emailType === "personal" && emp.personalEmail?.trim()) {
+    recipients.push(emp.personalEmail.trim());
+  } else {
+    recipients.push((emp.personalEmail || resolvedOfficialEmail).trim());
+  }
+
+  let primaryDelivery: EmailDeliveryResult = {
+    sent: false,
+    mode: "skipped",
+    recipient: recipients.join(", "),
+  };
+
+  for (const target of recipients) {
+    const res = await sendOnboardingInviteEmail({
+      to: target,
+      candidateName: `${emp.firstName} ${emp.lastName}`.trim(),
+      employeeCode: emp.employeeCode,
+      workEmail: resolvedOfficialEmail,
+      joiningDate: emp.joiningDate,
+      department: emp.department?.name || emp.departmentId,
+      designation: emp.designation?.title || emp.designationId,
+      portalUrl: inviteUrl,
+      isPreboardingInvite: !emp.onboardingCompleted,
+      inviteExpiresHours: DEFAULT_INVITE_TTL_HOURS,
+      purpose,
+    });
+    if (!primaryDelivery.sent) primaryDelivery = res;
+  }
 
   return {
     employeeId: emp.id,
     employeeCode: emp.employeeCode,
-    recipient: delivery.recipient || targetEmail,
-    sent: delivery.sent,
-    mode: delivery.mode,
+    officialEmail: resolvedOfficialEmail,
+    recipient: recipients.join(", "),
+    sent: primaryDelivery.sent,
+    mode: primaryDelivery.mode,
     inviteUrl,
-    reason: delivery.reason,
+    reason: primaryDelivery.reason,
   };
 }
 
@@ -1041,14 +1121,17 @@ employeesRouter.post(
   asyncHandler(async (req: Request, res: Response) => {
     const id = String(req.params.id);
     const emailType =
-      req.body?.emailType === "work" || req.body?.emailType === "personal"
-        ? (req.body.emailType as "work" | "personal")
+      req.body?.emailType === "work" || req.body?.emailType === "personal" || req.body?.emailType === "both"
+        ? (req.body.emailType as "work" | "personal" | "both")
         : undefined;
+    const officialEmail =
+      typeof req.body?.officialEmail === "string" ? req.body.officialEmail.trim() : undefined;
     const result = await dispatchEmployeeCredentialsForId({
       employeeId: id,
       baseOrigin: resolvePortalBaseOrigin(req),
       createdBy: req.user?.email,
       emailType,
+      officialEmail,
     });
 
     await recordAuditLog({

@@ -10,6 +10,7 @@ import { authRouter } from "./modules/auth/auth.routes";
 import { organizationRouter } from "./modules/organization/organization.routes";
 import { employeesRouter } from "./modules/employees/employees.routes";
 import { onboardingRouter } from "./modules/onboarding/onboarding.routes";
+import { hrOfferRouter, publicOfferRouter } from "./modules/onboarding/offer.routes";
 import { attendanceRouter } from "./modules/attendance/attendance.routes";
 import { biometricRouter } from "./modules/attendance/biometric.routes";
 import { leavesRouter } from "./modules/leaves/leaves.routes";
@@ -65,7 +66,9 @@ app.get(
 );
 
 app.use("/api/auth", authRouter);
+app.use("/api/public/offer", publicOfferRouter);
 app.use("/api/organization", organizationRouter);
+app.use("/api/employees", hrOfferRouter);
 app.use("/api/employees", employeesRouter);
 app.use("/api/onboarding", onboardingRouter);
 app.use("/api/attendance", attendanceRouter);

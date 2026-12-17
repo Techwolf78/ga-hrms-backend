@@ -6,7 +6,7 @@ export const createEmployeeSchema = z.object({
   firstName: z.string().min(1),
   middleName: z.string().nullable().optional(),
   lastName: z.string().min(1),
-  email: z.string().email(),
+  email: z.string().email().nullable().optional().or(z.literal("")),
   personalEmail: z.string().email().nullable().optional().or(z.literal("")),
   phone: z.string().min(4),
   alternatePhone: z.string().nullable().optional(),
@@ -59,7 +59,13 @@ export const createEmployeeSchema = z.object({
   accountHolderName: z.string().nullable().optional(),
   nomineeName: z.string().nullable().optional(),
   nomineeRelationship: z.string().nullable().optional(),
-});
+}).refine(
+  (data) => Boolean((data.email && data.email.trim()) || (data.personalEmail && data.personalEmail.trim())),
+  {
+    message: "Either Official Email or Personal Email is required.",
+    path: ["personalEmail"],
+  }
+);
 
 export const updateEmployeeSchema = createEmployeeSchema.partial().extend({
   bloodGroup: z.string().nullable().optional(),

@@ -50,6 +50,13 @@ enum OnboardingStatus {
   VERIFIED
 }
 
+enum OfferStatus {
+  NOT_SENT
+  SENT
+  ACCEPTED
+  REJECTED
+}
+
 enum AttendanceStatus {
   PRESENT
   LATE
@@ -297,7 +304,7 @@ model Employee {
   firstName                String
   middleName               String?
   lastName                 String
-  email                    String           @unique
+  email                    String?          @unique
   personalEmail            String?
   phone                    String
   alternatePhone           String?
@@ -369,6 +376,14 @@ model Employee {
   secondReference       Json?
   policiesAccepted      Boolean           @default(false)
   offerLetterAccepted   Boolean           @default(false)
+  offerStatus           OfferStatus       @default(NOT_SENT)
+  offerSentAt           DateTime?
+  offerRespondedAt      DateTime?
+  offerRejectionReason  String?
+  offerTokenHash        String?           @unique
+  offerTokenExpiresAt   DateTime?
+  offerSnapshot         Json?
+  probationCompletedAt  String?
   onboardingCompleted   Boolean           @default(false)
   onboardingStatus      OnboardingStatus?
 
