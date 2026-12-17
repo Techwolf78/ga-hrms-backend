@@ -240,10 +240,22 @@ function buildEmployeeOnboardingSyncData(formData: Record<string, any>): Prisma.
       ? formData.policiesAccepted
       : formData.acceptPolicies !== undefined
       ? formData.acceptPolicies
-      : formData.codeOfConductAccepted !== undefined ||
+      : formData.codeOfConduct !== undefined ||
         formData.ndaAccepted !== undefined ||
-        formData.poshAccepted !== undefined
-      ? Boolean(formData.codeOfConductAccepted && formData.ndaAccepted && formData.poshAccepted)
+        formData.poshAcknowledged !== undefined
+      ? Boolean(
+          formData.codeOfConduct &&
+            formData.ndaAccepted &&
+            formData.ipAgreement &&
+            formData.poshAcknowledged &&
+            formData.leaveAttendancePolicy &&
+            formData.itSecurityPolicy &&
+            formData.employeeHandbook &&
+            formData.declAccuracyInfo &&
+            formData.declAuthenticDocs &&
+            formData.declConflictOfInterest &&
+            formData.declDataProcessing
+        )
       : undefined;
 
   const familyObj =
