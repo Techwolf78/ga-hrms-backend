@@ -174,6 +174,50 @@ export async function syncAllEmployeesLeaveBalances(asOfDate: Date = new Date())
 }
 
 /**
+ * On Jan 1st, automatically carries forward up to 9 unused EL into `accumulated`
+ * and lapses unused CL/SL by resetting `used` and `pending` for the new year.
+ */
+export async function processYearEndCarryForwardIfJanFirst(asOfDate: Date = new Date()): Promise<boolean> {
+  if (asOfDate.getMonth() !== 0 || asOfDate.getDate() !== 1) {
+    return false;
+  }
+
+  const leaveTypes = await prisma.leaveType.findMany({
+    where: { code: { in: ["CL", "SL", "EL"] } },
+  });
+  const elType = leaveTypes.find((lt) => lt.code === "EL");
+  const clSlIds = leaveTypes.filter((lt) => lt.code === "CL" || lt.code === "SL").map((lt) => lt.id);
+
+  if (elType) {
+    const elBalances = await prisma.leaveBalance.findMany({
+      where: { leaveTypeId: elType.id },
+    });
+    for (const bal of elBalances) {
+      const carried = Math.min(bal.available, GRYPHON_LEAVE_POLICY.EL_MAX_CARRY_FORWARD);
+      await prisma.leaveBalance.update({
+        where: { id: bal.id },
+        data: {
+          accumulated: carried,
+          allocated: 0,
+          used: 0,
+          pending: 0,
+          available: carried,
+        },
+      });
+    }
+  }
+
+  if (clSlIds.length > 0) {
+    await prisma.leaveBalance.updateMany({
+      where: { leaveTypeId: { in: clSlIds } },
+      data: { used: 0, pending: 0 },
+    });
+  }
+
+  return true;
+}
+
+/**
  * Validates a leave application against Gryphon Academy Leave Rules.
  */
 export async function validateGryphonLeaveApplication(params: {

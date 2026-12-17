@@ -1,12 +1,19 @@
 import { app } from "./app";
 import { env } from "./config/env";
 import { prisma } from "./config/prisma";
-import { syncAllEmployeesLeaveBalances } from "./modules/leaves/leaves.rules";
+import {
+  processYearEndCarryForwardIfJanFirst,
+  syncAllEmployeesLeaveBalances,
+} from "./modules/leaves/leaves.rules";
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
 async function runScheduledLeaveAccrual() {
   try {
+    const carried = await processYearEndCarryForwardIfJanFirst();
+    if (carried) {
+      console.log("[LeaveAccrual] Processed Jan 1st automatic EL carry-forward and CL/SL reset.");
+    }
     const count = await syncAllEmployeesLeaveBalances();
     console.log(`[LeaveAccrual] Synced CL/SL/EL balances for ${count} employees.`);
   } catch (err) {
