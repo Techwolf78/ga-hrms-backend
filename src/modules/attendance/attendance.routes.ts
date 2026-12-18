@@ -904,13 +904,26 @@ attendanceRouter.post(
   requirePermission("employees:write"),
   asyncHandler(async (req: Request, res: Response) => {
     const records = await prisma.attendanceRecord.findMany({
-      where: { firstIn: { not: null } },
+      where: {
+        firstIn: { not: null },
+        status: { not: "LEAVE" },
+      },
       orderBy: { date: "asc" },
     });
 
+    const isStream = req.query.stream === "true";
+    if (isStream) {
+      res.setHeader("Content-Type", "application/x-ndjson");
+      res.setHeader("Cache-Control", "no-cache");
+      res.flushHeaders?.();
+      res.write(`${JSON.stringify({ processed: 0, total: records.length, updated: 0 })}\n`);
+    }
+
     const todayStr = new Date().toISOString().slice(0, 10);
     let updatedCount = 0;
+    let processedCount = 0;
     for (const rec of records) {
+      processedCount++;
       if (!rec.firstIn) continue;
       const evaluated = await evaluateGryphonAttendance({
         employeeId: rec.employeeId,
@@ -934,6 +947,12 @@ attendanceRouter.post(
         });
         updatedCount++;
       }
+
+      if (isStream && (processedCount % 20 === 0 || processedCount === records.length)) {
+        res.write(
+          `${JSON.stringify({ processed: processedCount, total: records.length, updated: updatedCount })}\n`
+        );
+      }
     }
 
     if (updatedCount > 0) {
@@ -946,6 +965,14 @@ attendanceRouter.post(
       recordId: "BULK_RECALCULATE",
       details: `Recalculated ${records.length} records; updated ${updatedCount} records.`,
     });
+
+    if (isStream) {
+      res.write(
+        `${JSON.stringify({ done: true, processed: records.length, total: records.length, updated: updatedCount })}\n`
+      );
+      res.end();
+      return;
+    }
 
     res.json({
       success: true,
