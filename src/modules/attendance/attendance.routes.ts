@@ -60,17 +60,24 @@ attendanceRouter.get(
       .toISOString()
       .slice(0, 10);
 
+    const authUser = (req as Request & { user?: { role?: string; employeeId?: string } }).user;
+    const isEmployeeOnly = authUser?.role === "EMPLOYEE" && Boolean(authUser.employeeId);
+
     const [shifts, attendanceRecords, regularizations] = await Promise.all([
       getOrSetCache("shifts:all", 5 * 60 * 1000, () =>
         prisma.shift.findMany({ orderBy: { name: "asc" } })
       ),
       prisma.attendanceRecord.findMany({
-        where: monthParam ? { date: { startsWith: monthParam } } : { date: { gte: thirtyDaysAgo } },
+        where: {
+          ...(monthParam ? { date: { startsWith: monthParam } } : { date: { gte: thirtyDaysAgo } }),
+          ...(isEmployeeOnly ? { employeeId: authUser!.employeeId } : {}),
+        },
         include: { punches: true },
         orderBy: { date: "desc" },
-        take: monthParam ? 2000 : 1000,
+        take: isEmployeeOnly ? 100 : monthParam ? 2000 : 1000,
       }),
       prisma.attendanceRegularization.findMany({
+        where: isEmployeeOnly ? { employeeId: authUser!.employeeId } : undefined,
         orderBy: { appliedDate: "desc" },
         take: 500,
       }),
@@ -901,6 +908,7 @@ attendanceRouter.post(
       orderBy: { date: "asc" },
     });
 
+    const todayStr = new Date().toISOString().slice(0, 10);
     let updatedCount = 0;
     for (const rec of records) {
       if (!rec.firstIn) continue;
@@ -910,11 +918,17 @@ attendanceRouter.post(
         firstIn: rec.firstIn,
       });
 
-      if (rec.status !== evaluated.status || rec.lateMinutes !== evaluated.lateMinutes) {
+      // Flag past dates that have a Punch IN but no Punch OUT as HALF_DAY instead of PRESENT with 0 hrs
+      const finalStatus =
+        rec.date < todayStr && !rec.lastOut && evaluated.status === "PRESENT"
+          ? "HALF_DAY"
+          : evaluated.status;
+
+      if (rec.status !== finalStatus || rec.lateMinutes !== evaluated.lateMinutes) {
         await prisma.attendanceRecord.update({
           where: { id: rec.id },
           data: {
-            status: evaluated.status,
+            status: finalStatus,
             lateMinutes: evaluated.lateMinutes,
           },
         });

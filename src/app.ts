@@ -6,6 +6,7 @@ import morgan from "morgan";
 import { env } from "./config/env";
 import { prisma } from "./config/prisma";
 import { errorHandler } from "./middleware/errorHandler";
+import { idempotencyMiddleware } from "./middleware/idempotency";
 import { authRouter } from "./modules/auth/auth.routes";
 import { organizationRouter } from "./modules/organization/organization.routes";
 import { employeesRouter } from "./modules/employees/employees.routes";
@@ -56,6 +57,7 @@ app.use((req, res, next) => {
   next();
 });
 app.use(morgan(env.NODE_ENV === "production" ? "combined" : "dev"));
+app.use("/api", idempotencyMiddleware);
 
 app.get(
   "/health",

@@ -470,9 +470,14 @@ leavesRouter.post(
     }
 
     const created = await prisma.$transaction(async (tx) => {
-      const balance = await tx.leaveBalance.findUnique({
-        where: { employeeId_leaveTypeId: { employeeId, leaveTypeId: body.leaveTypeId } },
-      });
+      const [balance] = await tx.$queryRaw<
+        Array<{ id: string; available: number; pending: number; used: number; accumulated: number | null }>
+      >`
+        SELECT id, available, pending, used, accumulated
+        FROM "LeaveBalance"
+        WHERE "employeeId" = ${employeeId} AND "leaveTypeId" = ${body.leaveTypeId}
+        FOR UPDATE
+      `;
 
       if (leaveType.isPaid) {
         if (!balance || balance.available < body.days) {
@@ -557,14 +562,14 @@ leavesRouter.post(
       });
 
       if (leaveReq.leaveType.isPaid) {
-        const balance = await tx.leaveBalance.findUnique({
-          where: {
-            employeeId_leaveTypeId: {
-              employeeId: leaveReq.employeeId,
-              leaveTypeId: leaveReq.leaveTypeId,
-            },
-          },
-        });
+        const [balance] = await tx.$queryRaw<
+          Array<{ id: string; available: number; pending: number; used: number; accumulated: number | null }>
+        >`
+          SELECT id, available, pending, used, accumulated
+          FROM "LeaveBalance"
+          WHERE "employeeId" = ${leaveReq.employeeId} AND "leaveTypeId" = ${leaveReq.leaveTypeId}
+          FOR UPDATE
+        `;
         if (balance) {
           if (decision === "APPROVED") {
             const fromAcc = Math.min(balance.accumulated ?? 0, leaveReq.days);

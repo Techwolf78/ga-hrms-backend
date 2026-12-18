@@ -949,3 +949,32 @@ model OnboardingInvite {
   @@index([userId])
 }
 
+model IdempotencyKey {
+  id             String   @id @default(cuid())
+  userId         String
+  idempotencyKey String
+  method         String
+  path           String
+  payloadHash    String
+  status         String   @default("IN_PROGRESS") // IN_PROGRESS | COMPLETED
+  statusCode     Int?
+  responseBody   Json?
+  createdAt      DateTime @default(now())
+  expiresAt      DateTime
+
+  @@unique([userId, idempotencyKey])
+  @@index([expiresAt])
+}
+
+model OutboxEvent {
+  id          String    @id @default(cuid())
+  eventType   String
+  payload     Json
+  status      String    @default("PENDING") // PENDING | SENT | FAILED
+  attempts    Int       @default(0)
+  createdAt   DateTime  @default(now())
+  processedAt DateTime?
+
+  @@index([status, createdAt])
+}
+
