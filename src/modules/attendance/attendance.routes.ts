@@ -981,6 +981,84 @@ attendanceRouter.post(
   })
 );
 
+const selfRecalcCooldown = new Map<string, number>();
+
+// Employee self-service: recalculate only their own attendance for a given month
+attendanceRouter.post(
+  "/recalculate-self",
+  asyncHandler(async (req: Request, res: Response) => {
+    const authUser = (req as Request & { user?: { employeeId?: string } }).user;
+    const employeeId = authUser?.employeeId;
+    if (!employeeId) {
+      throw new ApiError(403, "Employee profile not linked to this account.");
+    }
+
+    const now = Date.now();
+    const lastRun = selfRecalcCooldown.get(employeeId) ?? 0;
+    if (now - lastRun < 30_000) {
+      const waitSec = Math.ceil((30_000 - (now - lastRun)) / 1000);
+      throw new ApiError(429, `Please wait ${waitSec}s before syncing again.`);
+    }
+    selfRecalcCooldown.set(employeeId, now);
+
+    const month =
+      typeof req.body?.month === "string" && /^\d{4}-\d{2}$/.test(req.body.month)
+        ? req.body.month
+        : new Date().toISOString().slice(0, 7);
+
+    const lockedPayroll = await prisma.payrollRecord.findUnique({
+      where: { employeeId_month: { employeeId, month } },
+      select: { status: true },
+    });
+    if (lockedPayroll?.status === "LOCKED") {
+      throw new ApiError(409, `Payroll for ${month} is already finalized.`);
+    }
+
+    const records = await prisma.attendanceRecord.findMany({
+      where: {
+        employeeId,
+        date: { startsWith: month },
+        firstIn: { not: null },
+        status: { notIn: ["LEAVE", "HOLIDAY", "WEEK_OFF"] },
+      },
+      orderBy: { date: "asc" },
+    });
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    let updatedCount = 0;
+    for (const rec of records) {
+      if (!rec.firstIn) continue;
+      const evaluated = await evaluateGryphonAttendance({
+        employeeId,
+        date: rec.date,
+        firstIn: rec.firstIn,
+      });
+
+      const finalStatus =
+        rec.date < todayStr && !rec.lastOut && evaluated.status === "PRESENT"
+          ? "HALF_DAY"
+          : evaluated.status;
+
+      if (rec.status !== finalStatus || rec.lateMinutes !== evaluated.lateMinutes) {
+        await prisma.attendanceRecord.update({
+          where: { id: rec.id },
+          data: { status: finalStatus, lateMinutes: evaluated.lateMinutes },
+        });
+        updatedCount++;
+      }
+    }
+
+    if (updatedCount > 0) {
+      emitDataChange("ATTENDANCE_UPDATED");
+    }
+
+    res.json({
+      success: true,
+      data: { month, totalChecked: records.length, updatedCount },
+    });
+  })
+);
+
 attendanceRouter.post(
   "/selfie-upload",
   asyncHandler(async (req: Request, res: Response) => {
