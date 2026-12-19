@@ -14,7 +14,7 @@ export type Permission =
   | "payroll:run"
   | "audit:read";
 
-const ROLE_PERMISSIONS: Record<UserRole, ReadonlySet<Permission>> = {
+export const ROLE_PERMISSIONS: Record<UserRole, ReadonlySet<Permission>> = {
   SUPER_ADMIN: new Set<Permission>([
     "org:read",
     "org:write",

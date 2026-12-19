@@ -316,3 +316,77 @@ organizationRouter.delete(
   })
 );
 
+// --- MASTER OPTIONS (SHARED DROPDOWNS CRUD) ---
+organizationRouter.get(
+  "/master-options",
+  asyncHandler(async (req: Request, res: Response) => {
+    const category = typeof req.query.category === "string" ? req.query.category.trim() : undefined;
+    const options = await prisma.masterOption.findMany({
+      where: category ? { category } : undefined,
+      orderBy: [{ category: "asc" }, { sortOrder: "asc" }, { label: "asc" }],
+    });
+    res.json({ success: true, data: options });
+  })
+);
+
+organizationRouter.post(
+  "/master-options",
+  requirePermission("org:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const { category, label, value, sortOrder = 0, isActive = true } = req.body as {
+      category: string;
+      label: string;
+      value: string;
+      sortOrder?: number;
+      isActive?: boolean;
+    };
+    if (!category?.trim() || !label?.trim() || !value?.trim()) {
+      throw new ApiError(400, "category, label, and value are required");
+    }
+    const created = await prisma.masterOption.create({
+      data: {
+        category: category.trim(),
+        label: label.trim(),
+        value: value.trim(),
+        sortOrder: Number(sortOrder) || 0,
+        isActive: Boolean(isActive),
+      },
+    });
+    res.status(201).json({ success: true, data: created });
+  })
+);
+
+organizationRouter.patch(
+  "/master-options/:id",
+  requirePermission("org:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const { label, value, sortOrder, isActive } = req.body as {
+      label?: string;
+      value?: string;
+      sortOrder?: number;
+      isActive?: boolean;
+    };
+    const updated = await prisma.masterOption.update({
+      where: { id },
+      data: {
+        ...(label !== undefined ? { label: label.trim() } : {}),
+        ...(value !== undefined ? { value: value.trim() } : {}),
+        ...(sortOrder !== undefined ? { sortOrder: Number(sortOrder) || 0 } : {}),
+        ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
+      },
+    });
+    res.json({ success: true, data: updated });
+  })
+);
+
+organizationRouter.delete(
+  "/master-options/:id",
+  requirePermission("org:write"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    await prisma.masterOption.delete({ where: { id } });
+    res.json({ success: true, data: { deleted: true } });
+  })
+);
+

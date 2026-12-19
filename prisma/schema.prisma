@@ -524,6 +524,20 @@ model LeaveBalance {
   @@unique([employeeId, leaveTypeId])
 }
 
+model MasterOption {
+  id        String   @id @default(cuid())
+  category  String
+  label     String
+  value     String
+  sortOrder Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([category, value])
+  @@index([category])
+}
+
 model LeaveRequest {
   id              String          @id @default(cuid())
   employeeId      String

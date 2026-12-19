@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { prisma } from "../../config/prisma";
+import { ROLE_PERMISSIONS } from "../../config/permissions";
 import { authenticate, requirePermission } from "../../middleware/auth";
 import { asyncHandler } from "../../utils/asyncHandler";
 
@@ -52,6 +53,27 @@ systemRouter.post(
       data: { isRead: true },
     });
     res.json({ success: true, data: { updated: true } });
+  })
+);
+
+systemRouter.get(
+  "/roles",
+  asyncHandler(async (_req: Request, res: Response) => {
+    const roles = Object.entries(ROLE_PERMISSIONS).map(([role, permissions]) => ({
+      role,
+      permissions,
+    }));
+    res.json({ success: true, data: roles });
+  })
+);
+
+systemRouter.get(
+  "/permissions",
+  asyncHandler(async (_req: Request, res: Response) => {
+    const allPermissions = Array.from(
+      new Set(Object.values(ROLE_PERMISSIONS).flat())
+    ).sort();
+    res.json({ success: true, data: allPermissions });
   })
 );
 
