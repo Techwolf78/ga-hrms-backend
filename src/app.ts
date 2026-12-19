@@ -9,6 +9,7 @@ import { errorHandler } from "./middleware/errorHandler";
 import { idempotencyMiddleware } from "./middleware/idempotency";
 import { authRouter } from "./modules/auth/auth.routes";
 import { organizationRouter } from "./modules/organization/organization.routes";
+import { publicBrandingRouter } from "./modules/organization/publicBranding.routes";
 import { employeesRouter } from "./modules/employees/employees.routes";
 import { onboardingRouter } from "./modules/onboarding/onboarding.routes";
 import { hrOfferRouter, publicOfferRouter } from "./modules/onboarding/offer.routes";
@@ -68,6 +69,7 @@ app.get(
 );
 
 app.use("/api/auth", authRouter);
+app.use("/api/public/branding", publicBrandingRouter);
 app.use("/api/public/offer", publicOfferRouter);
 app.use("/api/organization", organizationRouter);
 app.use("/api/employees", hrOfferRouter);

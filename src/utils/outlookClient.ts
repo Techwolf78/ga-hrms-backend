@@ -147,6 +147,11 @@ export async function sendMailViaOutlook(params: {
   to: string;
   subject: string;
   html: string;
+  attachments?: Array<{
+    filename: string;
+    content: Buffer;
+    contentType?: string;
+  }>;
 }): Promise<{ senderEmail: string } | null> {
   const sender = await getValidOutlookSender();
   if (!sender) return null;
@@ -172,6 +177,16 @@ export async function sendMailViaOutlook(params: {
             },
           },
         ],
+        ...(params.attachments && params.attachments.length > 0
+          ? {
+              attachments: params.attachments.map((att) => ({
+                "@odata.type": "#microsoft.graph.fileAttachment",
+                name: att.filename,
+                contentType: att.contentType || "application/pdf",
+                contentBytes: att.content.toString("base64"),
+              })),
+            }
+          : {}),
       },
       saveToSentItems: true,
     }),

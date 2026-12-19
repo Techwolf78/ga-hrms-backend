@@ -134,9 +134,9 @@ export async function deliverEmail(params: {
   }
 
   try {
-    // Use Resend HTTPS API when configured (avoids outbound SMTP port 587 blocks on Render free tier)
+    // Use Resend HTTPS API when configured (for Render free tier where outbound SMTP port 587 is blocked)
     if (env.SMTP_HOST === "smtp.resend.com" && env.SMTP_PASS.startsWith("re_")) {
-      const from = env.EMAIL_FROM || "GA-HRMS <hrms@gryphonacademy.co.in>";
+      const from = env.EMAIL_FROM || "GA-HRMS <hrmsadmin@gryphonacademy.co.in>";
       const res = await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: {
@@ -179,14 +179,14 @@ export async function deliverEmail(params: {
       };
     }
 
-    // Send via configured SMTP or local Ethereal dev preview
+    // Send via configured Office 365 SMTP (or local Ethereal dev preview)
     const transportInfo = await getTransporter();
     if (!transportInfo) {
       return {
         sent: false,
         mode: "skipped",
         recipient,
-        reason: "No Outlook connection or SMTP credentials configured",
+        reason: "No SMTP credentials configured",
       };
     }
 
